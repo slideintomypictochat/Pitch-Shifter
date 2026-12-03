@@ -1,0 +1,303 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+using APVTS = juce::AudioProcessorValueTreeState;
+
+static juce::String formatSigned (float v, int decimals, const juce::String& suffix)
+{
+    if (std::abs (v) < 0.5f * std::pow (10.0f, (float) -decimals))
+        v = 0.0f;
+    return (v > 0 ? "+" : "") + juce::String (v, decimals) + suffix;
+}
+
+APVTS::ParameterLayout PitchShifterAudioProcessor::createParameterLayout()
+{
+    using namespace juce;
+    APVTS::ParameterLayout layout;
+
+    // Continuous so that host automation curves produce smooth pitch glides
+    // (in the same way as FL Studio's channel pitch knob).
+    layout.add (std::make_unique<AudioParameterFloat> (
+        ParameterID { ParamIDs::semitones, 1 }, "Semitones",
+        NormalisableRange<float> (-24.0f, 24.0f, 0.0f), 0.0f,
+        AudioParameterFloatAttributes()
+            .withLabel ("st")
+            .withStringFromValueFunction ([] (float v, int) { return formatSigned (v, 2, " st"); })
+            .withValueFromStringFunction ([] (const String& s) { return s.retainCharacters ("+-.0123456789").getFloatValue(); })));
+
+    layout.add (std::make_unique<AudioParameterFloat> (
+        ParameterID { ParamIDs::cents, 1 }, "Cents",
+        NormalisableRange<float> (-100.0f, 100.0f, 0.0f), 0.0f,
+        AudioParameterFloatAttributes()
+            .withLabel ("ct")
+            .withStringFromValueFunction ([] (float v, int) { return formatSigned (v, 1, " ct"); })
+            .withValueFromStringFunction ([] (const String& s) { return s.retainCharacters ("+-.0123456789").getFloatValue(); })));
+
+    layout.add (std::make_unique<AudioParameterBool> (
+        ParameterID { ParamIDs::snap, 1 }, "Snap To Semitones", false));
+
+    NormalisableRange<float> glideRange (0.0f, 4000.0f, 0.0f);
+    glideRange.setSkewForCentre (300.0f);
+    layout.add (std::make_unique<AudioParameterFloat> (
+        ParameterID { ParamIDs::glide, 1 }, "Glide Time", glideRange, 0.0f,
+        AudioParameterFloatAttributes()
+            .withLabel ("ms")
+            .withStringFromValueFunction ([] (float v, int) {
+                return v >= 1000.0f ? String (v / 1000.0f, 2) + " s" : String (roundToInt (v)) + " ms"; })));
+
+    layout.add (std::make_unique<AudioParameterChoice> (
+        ParameterID { ParamIDs::mode, 1 }, "Mode",
+        StringArray { "Spectral HQ", "Spectral Fast", "Granular" }, 0));
+
+    layout.add (std::make_unique<AudioParameterBool> (
+        ParameterID { ParamIDs::formant, 1 }, "Preserve Formants", false));
+
+    layout.add (std::make_unique<AudioParameterFloat> (
+        ParameterID { ParamIDs::formantShift, 1 }, "Formant Shift",
+        NormalisableRange<float> (-12.0f, 12.0f, 0.0f), 0.0f,
+        AudioParameterFloatAttributes()
+            .withLabel ("st")
+            .withStringFromValueFunction ([] (float v, int) { return formatSigned (v, 1, " st"); })));
+
+    layout.add (std::make_unique<AudioParameterFloat> (
+        ParameterID { ParamIDs::mix, 1 }, "Mix",
+        NormalisableRange<float> (0.0f, 100.0f, 0.0f), 100.0f,
+        AudioParameterFloatAttributes()
+            .withLabel ("%")
+            .withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + " %"; })));
+
+    layout.add (std::make_unique<AudioParameterFloat> (
+        ParameterID { ParamIDs::output, 1 }, "Output",
+        NormalisableRange<float> (-24.0f, 12.0f, 0.0f), 0.0f,
+        AudioParameterFloatAttributes()
+            .withLabel ("dB")
+            .withStringFromValueFunction ([] (float v, int) { return formatSigned (v, 1, " dB"); })));
+
+    return layout;
+}
+
+PitchShifterAudioProcessor::PitchShifterAudioProcessor()
+    : AudioProcessor (BusesProperties()
+                        .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+                        .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "PARAMS", createParameterLayout())
+{
+    semitonesParam = apvts.getRawParameterValue (ParamIDs::semitones);
+    centsParam     = apvts.getRawParameterValue (ParamIDs::cents);
+    snapParam      = apvts.getRawParameterValue (ParamIDs::snap);
+    glideParam     = apvts.getRawParameterValue (ParamIDs::glide);
+    modeParam      = apvts.getRawParameterValue (ParamIDs::mode);
+    formantParam   = apvts.getRawParameterValue (ParamIDs::formant);
+    formantShParam = apvts.getRawParameterValue (ParamIDs::formantShift);
+    mixParam       = apvts.getRawParameterValue (ParamIDs::mix);
+    outputParam    = apvts.getRawParameterValue (ParamIDs::output);
+}
+
+bool PitchShifterAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto& out = layouts.getMainOutputChannelSet();
+    if (out != juce::AudioChannelSet::mono() && out != juce::AudioChannelSet::stereo())
+        return false;
+    return layouts.getMainInputChannelSet() == out;
+}
+
+float PitchShifterAudioProcessor::getTargetPitch() const
+{
+    float st = semitonesParam->load();
+    if (snapParam->load() >= 0.5f)
+        st = std::round (st);
+    return st + centsParam->load() * 0.01f;
+}
+
+void PitchShifterAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    currentSampleRate = sampleRate;
+    maxBlock = juce::jmax (1, samplesPerBlock);
+    const int numCh = juce::jmax (1, getTotalNumOutputChannels());
+
+    spectralHQ.prepare (sampleRate, numCh, SpectralShifter::Quality::High);
+    spectralFast.prepare (sampleRate, numCh, SpectralShifter::Quality::Fast);
+    granular.prepare (sampleRate, numCh, 50.0);
+
+    const int maxLatency = juce::jmax (spectralHQ.getLatencySamples(), spectralFast.getLatencySamples(),
+                                       granular.getLatencySamples());
+    juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) maxBlock, (juce::uint32) numCh };
+    dryDelay.setMaximumDelayInSamples (maxLatency + 1);
+    dryDelay.prepare (spec);
+    dryBuffer.setSize (numCh, maxBlock);
+    pitchCurve.assign ((size_t) maxBlock, 0.0f);
+    ratioCurve.assign ((size_t) maxBlock, 1.0f);
+
+    mixSmoothed.reset (sampleRate, 0.03);
+    gainSmoothed.reset (sampleRate, 0.03);
+    mixSmoothed.setCurrentAndTargetValue (mixParam->load() * 0.01f);
+    gainSmoothed.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (outputParam->load()));
+
+    glideCurrent = glideTarget = getTargetPitch();
+    glideSamplesLeft = 0;
+    glideStep = 0.0;
+
+    configureMode ((Mode) juce::roundToInt (modeParam->load()));
+}
+
+void PitchShifterAudioProcessor::configureMode (Mode newMode)
+{
+    activeMode = newMode;
+
+    int latency = 0;
+    switch (newMode)
+    {
+        case Mode::SpectralHQ:   spectralHQ.reset();   latency = spectralHQ.getLatencySamples();   break;
+        case Mode::SpectralFast: spectralFast.reset(); latency = spectralFast.getLatencySamples(); break;
+        case Mode::Granular:     granular.reset();     latency = granular.getLatencySamples();     break;
+    }
+
+    dryDelay.reset();
+    dryDelay.setDelay ((float) latency);
+
+    currentLatency = latency;
+    setLatencySamples (latency);
+}
+
+void PitchShifterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    const int numSamples = buffer.getNumSamples();
+    const int numCh = juce::jmin (buffer.getNumChannels(), dryBuffer.getNumChannels());
+    if (numSamples == 0 || numCh == 0)
+        return;
+
+    if (numSamples > maxBlock) // be robust against hosts exceeding the announced block size
+    {
+        for (int start = 0; start < numSamples; start += maxBlock)
+        {
+            const int n = juce::jmin (maxBlock, numSamples - start);
+            juce::AudioBuffer<float> sub (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), start, n);
+            juce::MidiBuffer dummy;
+            processBlock (sub, dummy);
+        }
+        return;
+    }
+
+    const auto requestedMode = (Mode) juce::roundToInt (modeParam->load());
+    if (requestedMode != activeMode)
+        configureMode (requestedMode);
+
+    // ---- Pitch glide --------------------------------------------------------------------
+    // Every change of target starts a linear ramp (in semitones) lasting "Glide Time".
+    // A minimum of 15 ms keeps stepped automation free of zipper noise.
+    const double target = getTargetPitch();
+    if (! juce::exactlyEqual (target, glideTarget))
+    {
+        glideTarget = target;
+        const double glideMs = juce::jmax (15.0, (double) glideParam->load());
+        glideSamplesLeft = juce::jmax (1, (int) std::round (glideMs * 0.001 * currentSampleRate));
+        glideStep = (glideTarget - glideCurrent) / glideSamplesLeft;
+    }
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        if (glideSamplesLeft > 0)
+        {
+            glideCurrent += glideStep;
+            if (--glideSamplesLeft == 0)
+                glideCurrent = glideTarget;
+        }
+        pitchCurve[(size_t) i] = (float) glideCurrent;
+    }
+    currentPitch = (float) glideCurrent;
+
+    // ---- Keep a latency-aligned copy of the dry signal -----------------------------------
+    for (int ch = 0; ch < numCh; ++ch)
+    {
+        const float* in = buffer.getReadPointer (ch);
+        float* dry = dryBuffer.getWritePointer (ch);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            dryDelay.pushSample (ch, in[i]);
+            dry[i] = dryDelay.popSample (ch);
+        }
+    }
+
+    // ---- Pitch shift ----------------------------------------------------------------------
+    float* const* io = buffer.getArrayOfWritePointers();
+    const bool preserve = formantParam->load() >= 0.5f;
+    const float fShift = formantShParam->load();
+
+    switch (activeMode)
+    {
+        case Mode::SpectralHQ:
+            spectralHQ.setFormants (preserve, fShift);
+            spectralHQ.process (io, numCh, numSamples, pitchCurve.data());
+            break;
+        case Mode::SpectralFast:
+            spectralFast.setFormants (preserve, fShift);
+            spectralFast.process (io, numCh, numSamples, pitchCurve.data());
+            break;
+        case Mode::Granular:
+            for (int i = 0; i < numSamples; ++i)
+                ratioCurve[(size_t) i] = std::exp2 (pitchCurve[(size_t) i] / 12.0f);
+            granular.process (io, numCh, numSamples, ratioCurve.data());
+            break;
+    }
+
+    // ---- Mix and output gain --------------------------------------------------------------
+    mixSmoothed.setTargetValue (mixParam->load() * 0.01f);
+    gainSmoothed.setTargetValue (juce::Decibels::decibelsToGain (outputParam->load()));
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const float wet = mixSmoothed.getNextValue();
+        const float gain = gainSmoothed.getNextValue();
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            float* out = buffer.getWritePointer (ch);
+            out[i] = gain * (wet * out[i] + (1.0f - wet) * dryBuffer.getSample (ch, i));
+        }
+    }
+
+    for (int ch = numCh; ch < buffer.getNumChannels(); ++ch)
+        buffer.clear (ch, 0, numSamples);
+}
+
+void PitchShifterAudioProcessor::setParameterFromUI (const juce::String& paramID, float plainValue)
+{
+    if (auto* p = apvts.getParameter (paramID))
+    {
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->convertTo0to1 (plainValue));
+        p->endChangeGesture();
+    }
+}
+
+void PitchShifterAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    auto state = apvts.copyState();
+    state.setProperty ("sourceFrequency", (double) sourceFrequency.load(), nullptr);
+    if (auto xml = state.createXml())
+        copyXmlToBinary (*xml, destData);
+}
+
+void PitchShifterAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    if (auto xml = getXmlFromBinary (data, sizeInBytes))
+    {
+        if (xml->hasTagName (apvts.state.getType()))
+        {
+            auto state = juce::ValueTree::fromXml (*xml);
+            sourceFrequency = (float) (double) state.getProperty ("sourceFrequency", 440.0);
+            apvts.replaceState (state);
+        }
+    }
+}
+
+juce::AudioProcessorEditor* PitchShifterAudioProcessor::createEditor()
+{
+    return new PitchShifterAudioProcessorEditor (*this);
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new PitchShifterAudioProcessor();
+}

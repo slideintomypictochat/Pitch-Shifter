@@ -1,0 +1,73 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            pluginval: https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip
+          - name: macOS
+            os: macos-14
+            pluginval: https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          - name: Linux
+            os: ubuntu-24.04
+            pluginval: https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libx11-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxcomposite-dev libxext-dev libfreetype-dev libfontconfig1-dev \
+            libgl1-mesa-dev xvfb
+
+      - name: Configure
+        shell: bash
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        shell: bash
+        run: cmake --build build --config Release --parallel 4
+
+      - name: DSP tests
+        shell: bash
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Validate VST3 with pluginval
+        shell: bash
+        run: |
+          curl -sL -o pluginval.zip "${{ matrix.pluginval }}"
+          unzip -q pluginval.zip
+          VST3="build/PitchShifter_artefacts/Release/VST3/Pitch Shifter.vst3"
+          case "$RUNNER_OS" in
+            macOS)   ./pluginval.app/Contents/MacOS/pluginval --strictness-level 5 --validate-in-process --validate "$VST3" ;;
+            Windows) ./pluginval.exe --strictness-level 5 --validate-in-process --validate "$VST3" ;;
+            Linux)   xvfb-run -a ./pluginval --strictness-level 5 --validate-in-process --validate "$VST3" ;;
+          esac
+
+      - name: Collect plugins
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp -R "build/PitchShifter_artefacts/Release/VST3" dist/
+          [ -d "build/PitchShifter_artefacts/Release/AU" ]  && cp -R "build/PitchShifter_artefacts/Release/AU" dist/ || true
+          [ -d "build/PitchShifter_artefacts/Release/LV2" ] && cp -R "build/PitchShifter_artefacts/Release/LV2" dist/ || true
+          cp -R "build/PitchShifter_artefacts/Release/Standalone" dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PitchShifter-${{ matrix.name }}
+          path: dist
