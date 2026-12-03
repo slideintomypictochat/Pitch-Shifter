@@ -84,6 +84,24 @@ private:
     void showContextMenu();
     void showChoices (const juce::StringArray& names, int current, std::function<void (int)> onChosen);
 
+    // ---- options side panel (slides in from the right, used for every list of choices)
+    struct OptionsPanel
+    {
+        bool open = false;
+        juce::String title;
+        juce::StringArray names;
+        int current = -1, highlighted = 0;
+        std::function<void (int)> onChosen;
+        float slide = 0.0f, scroll = 0.0f;   // animated
+    };
+    void openPanel (const juce::String& title, const juce::StringArray& names, int current, std::function<void (int)> onChosen);
+    void closePanel (bool confirm);
+    void movePanelHighlight (int delta);
+    int panelRowAt (juce::Point<float> logicalPos) const;
+    float panelRowY (int index) const;
+    void paintPanel (juce::Graphics&);
+    bool panelActive() const { return panel.open || panel.slide > 0.01f; }
+
     // ---- text entry
     void startTextEntry();
     void finishTextEntry (bool commit);
@@ -127,7 +145,8 @@ private:
     double wheelAccumulator = 0.0, wheelCategoryAccumulator = 0.0;
 
     std::unique_ptr<juce::TextEditor> textEntry;
-    juce::LookAndFeel_V4 popupLookAndFeel;
+    OptionsPanel panel;
+    double panelWheelAccumulator = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (XmbMenu)
 };

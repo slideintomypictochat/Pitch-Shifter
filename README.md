@@ -12,8 +12,8 @@ The UI is a compact cross-bar menu in the style of a handheld game console's hom
 
 - **Move around:** click a category or option, or use the arrow keys.
 - **Change a value:** drag left/right or up/down on the selected option, or scroll the mouse wheel. Hold **Shift** for fine control. You can also press **+** / **−**.
-- **Type a value or pick from a list:** click the selected option again, or press **Enter**.
-- **Reset to default:** **Alt-click**, right-click → *Reset*, or **Backspace**.
+- **Type a value or pick from a list:** click the selected option again, or press **Enter**. Lists (Mode, Interval, and the right-click options) open in a side panel that slides in from the right. Use **▲ ▼**, the wheel or a click to choose, **Enter** to confirm, and **Esc** / **◀** or a click outside the panel to go back. The dot marks the current setting.
+- **Reset to default:** **Alt-click**, right-click → *Reset to Default*, or **Backspace**.
 
 The bright line in the background waves is a live trace of the last 5 seconds of pitch, so you can watch your glides. The clock sits top-right, next to a battery-style output level meter.
 

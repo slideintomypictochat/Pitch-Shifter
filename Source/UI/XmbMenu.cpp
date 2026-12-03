@@ -13,6 +13,9 @@ namespace Layout
     constexpr float itemGap      = 38.0f;
     constexpr float valueX       = 400.0f;
     constexpr float waveBaseY    = 262.0f;
+    constexpr float panelWidth   = 250.0f;  // options side panel
+    constexpr float panelRowY    = 172.0f;  // highlighted option sits level with the focused item
+    constexpr float panelRowGap  = 30.0f;
 }
 
 static String signedText (double v, int decimals, const String& suffix)
@@ -27,11 +30,6 @@ XmbMenu::XmbMenu (PitchShifterAudioProcessor& p) : processor (p)
 {
     setWantsKeyboardFocus (true);
     setOpaque (true);
-
-    popupLookAndFeel.setColour (PopupMenu::backgroundColourId, Colour (0xf0141820));
-    popupLookAndFeel.setColour (PopupMenu::textColourId, Colours::white);
-    popupLookAndFeel.setColour (PopupMenu::highlightedBackgroundColourId, Colours::white.withAlpha (0.18f));
-    popupLookAndFeel.setColour (PopupMenu::highlightedTextColourId, Colours::white);
 
     buildMenu();
     pitchHistory.fill (processor.currentPitch.load());
@@ -348,20 +346,8 @@ void XmbMenu::resetCurrent()
 
 void XmbMenu::showChoices (const StringArray& names, int current, std::function<void (int)> onChosen)
 {
-    PopupMenu m;
-    m.setLookAndFeel (&popupLookAndFeel);
-    for (int i = 0; i < names.size(); ++i)
-        m.addItem (i + 1, names[i], true, i == current);
-
-    const auto area = valueArea (currentCategory().selected) * scale;
-    m.showMenuAsync (PopupMenu::Options().withTargetComponent (this)
-                                         .withTargetScreenArea (localAreaToGlobal (area.toNearestInt()))
-                                         .withStandardItemHeight (roundToInt (22.0f * scale)),
-                     [safe = SafePointer<XmbMenu> (this), onChosen] (int result)
-                     {
-                         if (safe != nullptr && result > 0)
-                             onChosen (result - 1);
-                     });
+    auto* it = currentItem();
+    openPanel (it != nullptr ? it->label : String(), names, current, std::move (onChosen));
 }
 
 void XmbMenu::showContextMenu()
@@ -369,21 +355,142 @@ void XmbMenu::showContextMenu()
     auto* it = currentItem();
     if (it == nullptr || ! isEnabled (*it)) return;
 
-    PopupMenu m;
-    m.setLookAndFeel (&popupLookAndFeel);
-    if (it->setFromText) m.addItem (1, "Type a value...");
-    if (it->activate && ! it->setFromText) m.addItem (2, it->checked ? "Select" : "Choose / toggle");
-    if (it->reset) m.addItem (3, "Reset to default");
-    if (m.getNumItems() == 0) return;
+    StringArray names;
+    std::vector<std::function<void()>> actions;
+    auto safe = SafePointer<XmbMenu> (this);
 
-    m.showMenuAsync (PopupMenu::Options().withTargetComponent (this).withMousePosition(),
-                     [safe = SafePointer<XmbMenu> (this)] (int r)
-                     {
-                         if (safe == nullptr) return;
-                         if (r == 1) safe->startTextEntry();
-                         if (r == 2) safe->activateCurrent();
-                         if (r == 3) safe->resetCurrent();
-                     });
+    if (it->setFromText)                   { names.add ("Type a Value");     actions.push_back ([safe] { if (safe) safe->startTextEntry(); }); }
+    if (it->activate && ! it->setFromText) { names.add (it->checked ? "Select" : "Choose");
+                                             actions.push_back ([safe] { if (safe) safe->activateCurrent(); }); }
+    if (it->reset)                         { names.add ("Reset to Default"); actions.push_back ([safe] { if (safe) safe->resetCurrent(); }); }
+    if (names.isEmpty()) return;
+
+    openPanel (it->label, names, -1, [actions] (int i) { actions[(size_t) i](); });
+}
+
+//==============================================================================
+void XmbMenu::openPanel (const String& title, const StringArray& names, int current, std::function<void (int)> onChosen)
+{
+    if (names.isEmpty()) return;
+    finishTextEntry (true);
+
+    const bool wasVisible = panelActive();
+    panel.open = true;
+    panel.title = title;
+    panel.names = names;
+    panel.current = current;
+    panel.highlighted = jlimit (0, names.size() - 1, current);
+    panel.onChosen = std::move (onChosen);
+    if (! wasVisible)
+        panel.scroll = (float) panel.highlighted;
+    panelWheelAccumulator = 0.0;
+    grabKeyboardFocus();
+}
+
+void XmbMenu::closePanel (bool confirm)
+{
+    if (! panel.open) return;
+    panel.open = false; // keeps sliding out while the contents stay visible
+
+    if (confirm && panel.onChosen)
+    {
+        // Call after closing, the callback may open another panel or a text entry.
+        auto chosen = std::move (panel.onChosen);
+        chosen (panel.highlighted);
+    }
+    panel.onChosen = nullptr;
+}
+
+void XmbMenu::movePanelHighlight (int delta)
+{
+    panel.highlighted = jlimit (0, panel.names.size() - 1, panel.highlighted + delta);
+}
+
+float XmbMenu::panelRowY (int index) const
+{
+    return Layout::panelRowY + ((float) index - panel.scroll) * Layout::panelRowGap;
+}
+
+int XmbMenu::panelRowAt (Point<float> pos) const
+{
+    if (pos.x < logicalWidth - Layout::panelWidth)
+        return -1;
+    for (int i = 0; i < panel.names.size(); ++i)
+        if (std::abs (pos.y - panelRowY (i)) < Layout::panelRowGap * 0.5f)
+            return i;
+    return -1;
+}
+
+void XmbMenu::paintPanel (Graphics& g)
+{
+    const float slide = panel.slide;
+    const float ease = 1.0f - (1.0f - slide) * (1.0f - slide);
+
+    // Dim the menu behind.
+    g.setColour (Colours::black.withAlpha (0.28f * slide));
+    g.fillRect (0.0f, 0.0f, logicalWidth, logicalHeight);
+
+    const float x = logicalWidth - Layout::panelWidth * ease;
+    const Rectangle<float> area (x, 0.0f, Layout::panelWidth, logicalHeight);
+
+    ColourGradient grad (Colours::black.withAlpha (0.66f), x, 0.0f, Colours::black.withAlpha (0.82f), x + Layout::panelWidth, 0.0f, false);
+    g.setGradientFill (grad);
+    g.fillRect (area);
+
+    // Soft lit edge, like light catching a sheet of glass.
+    ColourGradient edge (Colours::white.withAlpha (0.0f), x, 0.0f, Colours::white.withAlpha (0.0f), x, logicalHeight, false);
+    edge.addColour (0.5, Colours::white.withAlpha (0.55f));
+    g.setGradientFill (edge);
+    g.fillRect (x, 0.0f, 1.2f, logicalHeight);
+    ColourGradient glow (Colours::white.withAlpha (0.08f), x, 0.0f, Colours::transparentWhite, x + 30.0f, 0.0f, false);
+    g.setGradientFill (glow);
+    g.fillRect (x, 0.0f, 30.0f, logicalHeight);
+
+    Graphics::ScopedSaveState clip (g);
+    g.reduceClipRegion (area.toNearestInt());
+
+    const float textX = x + 34.0f;
+    drawShadowText (g, panel.title, { textX, 34.0f, Layout::panelWidth - 50.0f, 18.0f }, 13.0f, false,
+                    Justification::centredLeft, 0.6f * slide);
+    g.setColour (Colours::white.withAlpha (0.18f * slide));
+    g.fillRect (textX, 56.0f, Layout::panelWidth - 60.0f, 1.0f);
+
+    for (int i = 0; i < panel.names.size(); ++i)
+    {
+        const float y = panelRowY (i);
+        if (y < 64.0f || y > logicalHeight - 26.0f)
+            continue;
+
+        const float distance = std::abs ((float) i - panel.scroll);
+        const float focus = 1.0f - jmin (1.0f, distance);
+        const bool highlighted = i == panel.highlighted;
+
+        // Fade rows towards the top and bottom of the panel.
+        const float edgeFade = jlimit (0.0f, 1.0f, jmin (y - 64.0f, logicalHeight - 26.0f - y) / 30.0f);
+        const float alpha = (0.5f + 0.5f * focus) * slide * edgeFade;
+
+        if (highlighted)
+        {
+            const Rectangle<float> bar (x + 6.0f, y - 14.0f, Layout::panelWidth - 12.0f, 28.0f);
+            ColourGradient hl (Colours::white.withAlpha (0.0f), bar.getX(), 0.0f, Colours::white.withAlpha (0.0f), bar.getRight(), 0.0f, false);
+            hl.addColour (0.15, Colours::white.withAlpha (0.16f * slide));
+            hl.addColour (0.75, Colours::white.withAlpha (0.08f * slide));
+            g.setGradientFill (hl);
+            g.fillRect (bar);
+            g.setColour (Colours::white.withAlpha (0.35f * slide));
+            g.fillRect (bar.getX(), bar.getY(), bar.getWidth() * 0.8f, 0.8f);
+            g.fillRect (bar.getX(), bar.getBottom() - 0.8f, bar.getWidth() * 0.8f, 0.8f);
+        }
+
+        if (i == panel.current)
+        {
+            g.setColour (Colours::white.withAlpha (alpha));
+            g.fillEllipse (Rectangle<float> (6.0f, 6.0f).withCentre ({ x + 20.0f, y }));
+        }
+
+        drawShadowText (g, panel.names[i], { textX, y - 12.0f, Layout::panelWidth - 44.0f, 24.0f },
+                        15.0f + 2.0f * focus, highlighted, Justification::centredLeft, alpha);
+    }
 }
 
 //==============================================================================
@@ -620,12 +727,18 @@ void XmbMenu::paintItems (Graphics& g)
         {
             String v = it.value();
             if (! enabled && it.nudge) v += "  (n/a)";
-            drawShadowText (g, v, valueArea (i), 14.0f + 4.0f * focus, focus > 0.5f, Justification::centredLeft, alpha);
+            // Values sit where the options panel slides in, so fade them out behind it.
+            drawShadowText (g, v, valueArea (i), 14.0f + 4.0f * focus, focus > 0.5f, Justification::centredLeft,
+                            alpha * (1.0f - panel.slide));
         }
 
         if (selected && focus > 0.5f && it.hint.isNotEmpty() && rel > -0.5f)
-            drawShadowText (g, it.hint, { Layout::columnX + 30.0f, y + 12.0f, logicalWidth - Layout::columnX - 46.0f, 15.0f },
+        {
+            // Keep the hint clear of the options panel while it is open.
+            const float right = logicalWidth - 16.0f - Layout::panelWidth * panel.slide;
+            drawShadowText (g, it.hint, { Layout::columnX + 30.0f, y + 12.0f, right - Layout::columnX - 30.0f, 15.0f },
                             11.5f, false, Justification::centredLeft, 0.75f * itemsAlpha * focus);
+        }
     }
 }
 
@@ -635,11 +748,15 @@ void XmbMenu::paint (Graphics& g)
     paintBackground (g);
     paintItems (g);
     paintCategories (g);
+    if (panelActive())
+        paintPanel (g);
     paintStatus (g);
 
-    drawShadowText (g, CharPointer_UTF8 ("\xe2\x97\x80 \xe2\x96\xb6 / \xe2\x96\xb2 \xe2\x96\xbc  move     drag or scroll  adjust     "
-                                         "click  edit     alt-click  reset"),
-                    { 14.0f, logicalHeight - 20.0f, logicalWidth - 28.0f, 14.0f }, 10.5f, false, Justification::centredLeft, 0.55f);
+    const auto hint = panel.open
+        ? CharPointer_UTF8 ("\xe2\x96\xb2 \xe2\x96\xbc  choose     enter or click  confirm     esc or \xe2\x97\x80  back")
+        : CharPointer_UTF8 ("\xe2\x97\x80 \xe2\x96\xb6 / \xe2\x96\xb2 \xe2\x96\xbc  move     drag or scroll  adjust     "
+                            "click  edit     alt-click  reset");
+    drawShadowText (g, hint, { 14.0f, logicalHeight - 20.0f, logicalWidth - 28.0f, 14.0f }, 10.5f, false, Justification::centredLeft, 0.55f);
 }
 
 void XmbMenu::resized()
@@ -658,6 +775,8 @@ void XmbMenu::timerCallback()
     for (auto& c : categories)
         c.scroll += ((float) c.selected - c.scroll) * k;
     itemsAlpha = jmin (1.0f, itemsAlpha + dt * 5.0f);
+    panel.slide = panel.open ? jmin (1.0f, panel.slide + dt * 6.0f) : jmax (0.0f, panel.slide - dt * 7.0f);
+    panel.scroll += ((float) panel.highlighted - panel.scroll) * k;
     waveTime += dt * 0.35f;
 
     const auto blocks = processor.blocksProcessed.load();
@@ -687,6 +806,14 @@ void XmbMenu::mouseDown (const MouseEvent& e)
 
     const auto pos = toLogical (e.position);
     mouseOnCurrentItem = dragging = false;
+
+    if (panel.open)
+    {
+        const int row = panelRowAt (pos);
+        if (row >= 0)              { panel.highlighted = row; closePanel (true); }
+        else if (pos.x < logicalWidth - Layout::panelWidth) closePanel (false); // click outside = back
+        return;
+    }
 
     if (pos.y < Layout::categoryY + 44.0f && pos.y > Layout::categoryY - 32.0f)
     {
@@ -770,6 +897,14 @@ void XmbMenu::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& whee
     const double dy = wheel.deltaY * (wheel.isReversed ? -1.0 : 1.0);
     const double dx = wheel.deltaX * (wheel.isReversed ? -1.0 : 1.0);
 
+    if (panel.open)
+    {
+        panelWheelAccumulator += dy * 9.0;
+        while (panelWheelAccumulator >= 1.0)  { movePanelHighlight (-1); panelWheelAccumulator -= 1.0; }
+        while (panelWheelAccumulator <= -1.0) { movePanelHighlight (1);  panelWheelAccumulator += 1.0; }
+        return;
+    }
+
     // Horizontal scrolling, or scrolling over the category bar, moves between categories.
     const bool overBar = pos.y < Layout::categoryY + 44.0f && pos.y > Layout::categoryY - 32.0f;
     const double catDelta = overBar ? -dy : -dx;
@@ -802,6 +937,18 @@ bool XmbMenu::keyPressed (const KeyPress& key)
     const auto code = key.getKeyCode();
     const bool fine = key.getModifiers().isShiftDown();
     const auto ch = key.getTextCharacter();
+
+    if (panel.open)
+    {
+        if (code == KeyPress::upKey)       { movePanelHighlight (-1); return true; }
+        if (code == KeyPress::downKey)     { movePanelHighlight (1); return true; }
+        if (code == KeyPress::pageUpKey)   { movePanelHighlight (-5); return true; }
+        if (code == KeyPress::pageDownKey) { movePanelHighlight (5); return true; }
+        if (code == KeyPress::returnKey)   { closePanel (true); return true; }
+        if (code == KeyPress::escapeKey || code == KeyPress::leftKey || code == KeyPress::backspaceKey)
+            { closePanel (false); return true; }
+        return code == KeyPress::rightKey; // swallow navigation while the panel is open
+    }
 
     if (code == KeyPress::leftKey)  { selectCategory (selectedCategory - 1); return true; }
     if (code == KeyPress::rightKey) { selectCategory (selectedCategory + 1); return true; }
