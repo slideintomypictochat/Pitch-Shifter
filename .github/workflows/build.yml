@@ -17,7 +17,7 @@ jobs:
             os: windows-latest
             pluginval: https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip
           - name: macOS
-            os: macos-14
+            os: macos-latest
             pluginval: https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
           - name: Linux
             os: ubuntu-24.04
