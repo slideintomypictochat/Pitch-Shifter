@@ -259,6 +259,48 @@ void PitchShifterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     for (int ch = numCh; ch < buffer.getNumChannels(); ++ch)
         buffer.clear (ch, 0, numSamples);
+
+    float peak = 0.0f;
+    for (int ch = 0; ch < numCh; ++ch)
+        peak = juce::jmax (peak, buffer.getMagnitude (ch, 0, numSamples));
+    outputPeak = juce::jmax (peak, outputPeak.load() * 0.9f);
+    ++blocksProcessed;
+}
+
+void PitchShifterAudioProcessor::setTotalPitch (double total, bool resetCents, bool withGesture)
+{
+    auto set = [this, withGesture] (const char* id, double value)
+    {
+        if (withGesture)
+            setParameterFromUI (id, (float) value);
+        else if (auto* p = apvts.getParameter (id))
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) value));
+    };
+
+    double cents = resetCents ? 0.0 : (double) centsParam->load();
+    double semis = total - cents * 0.01;
+
+    // If the semitone part is out of range, push the remainder into cents.
+    const double clamped = juce::jlimit (-24.0, 24.0, semis);
+    if (! juce::exactlyEqual (clamped, semis))
+    {
+        cents = juce::jlimit (-100.0, 100.0, (total - clamped) * 100.0);
+        semis = clamped;
+        resetCents = true;
+    }
+
+    // Snapping would quantise the value we are about to set; keep the fraction in cents instead.
+    if (snapParam->load() >= 0.5f)
+    {
+        const double whole = std::round (semis);
+        cents = juce::jlimit (-100.0, 100.0, cents + (semis - whole) * 100.0);
+        semis = whole;
+        resetCents = true;
+    }
+
+    set (ParamIDs::semitones, semis);
+    if (resetCents)
+        set (ParamIDs::cents, cents);
 }
 
 void PitchShifterAudioProcessor::setParameterFromUI (const juce::String& paramID, float plainValue)
@@ -275,6 +317,8 @@ void PitchShifterAudioProcessor::getStateInformation (juce::MemoryBlock& destDat
 {
     auto state = apvts.copyState();
     state.setProperty ("sourceFrequency", (double) sourceFrequency.load(), nullptr);
+    state.setProperty ("theme", themeIndex.load(), nullptr);
+    state.setProperty ("editorWidth", editorWidth.load(), nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
@@ -287,6 +331,8 @@ void PitchShifterAudioProcessor::setStateInformation (const void* data, int size
         {
             auto state = juce::ValueTree::fromXml (*xml);
             sourceFrequency = (float) (double) state.getProperty ("sourceFrequency", 440.0);
+            themeIndex = (int) state.getProperty ("theme", 0);
+            editorWidth = (int) state.getProperty ("editorWidth", 640);
             apvts.replaceState (state);
         }
     }

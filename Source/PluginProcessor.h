@@ -55,6 +55,10 @@ public:
     /** Convenience: set a parameter from the UI as a single undoable host gesture. */
     void setParameterFromUI (const juce::String& paramID, float plainValue);
 
+    /** Sets semitones + cents so the total shift equals totalSemitones (respecting ranges and Snap).
+        With withGesture=false the caller is responsible for begin/endChangeGesture (used while dragging). */
+    void setTotalPitch (double totalSemitones, bool resetCents, bool withGesture = true);
+
     /** Total target pitch (semitones + cents/100, snapping applied) from current parameter values. */
     float getTargetPitch() const;
 
@@ -66,6 +70,14 @@ public:
 
     // Reference frequency for the Source/Destination calculator (saved with the session)
     std::atomic<float> sourceFrequency { 440.0f };
+
+    // UI preferences, saved with the session
+    std::atomic<int> themeIndex { 0 };      // 0 = automatic (changes with the month)
+    std::atomic<int> editorWidth { 640 };
+
+    // Output peak level for the UI meter (linear)
+    std::atomic<float> outputPeak { 0.0f };
+    std::atomic<juce::uint32> blocksProcessed { 0 };
 
 private:
     void configureMode (Mode newMode);

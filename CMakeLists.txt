@@ -78,7 +78,8 @@ juce_add_plugin(PitchShifter
 target_sources(PitchShifter PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
-    Source/PitchLookAndFeel.cpp
+    Source/UI/XmbIcons.cpp
+    Source/UI/XmbMenu.cpp
 )
 
 target_include_directories(PitchShifter PRIVATE Source)

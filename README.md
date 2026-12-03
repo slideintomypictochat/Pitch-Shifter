@@ -6,22 +6,26 @@ An audio plugin (VST3 / AU / LV2 / Standalone) that shifts the pitch of anything
 
 It's inspired by the workflow of Waves SoundShifter and FL Studio's sample pitch knob: semitones and cents, an interval picker, a frequency calculator (source → destination Hz) and a ratio fader.
 
-## Features
+## The interface
 
-| Control | What it does |
+The UI is a compact cross-bar menu in the style of a handheld game console's home screen. Categories run along a horizontal bar. The options of the selected category run down from it, and earlier options slide up over the bar. The window is 16:9: drag the corner to resize it (480×270 up to 1280×720), and the size is remembered.
+
+- **Move around:** click a category or option, or use the arrow keys.
+- **Change a value:** drag left/right or up/down on the selected option, or scroll the mouse wheel. Hold **Shift** for fine control. You can also press **+** / **−**.
+- **Type a value or pick from a list:** click the selected option again, or press **Enter**.
+- **Reset to default:** **Alt-click**, right-click → *Reset*, or **Backspace**.
+
+The bright line in the background waves is a live trace of the last 5 seconds of pitch, so you can watch your glides. The clock sits top-right, next to a battery-style output level meter.
+
+| Category | Options |
 |---|---|
-| **Pitch knob / Semitones** | ±24 semitones. It's continuous rather than stepped, so automation curves give smooth glides. Double-click to reset. |
-| **Cents** | ±100 cents fine tuning. |
-| **Snap to semitones** | Rounds the semitone value to whole steps. Automation then moves in stair steps instead of a slide. |
-| **Interval** | Pick a musical interval (e.g. *- Octave*, *+ Perfect 5th*). |
-| **Source / Destination (Hz)** | Enter the pitch of your sound as Source, type the frequency you want as Destination, and the shift is worked out for you (e.g. 440 → 220 = −12 st). |
-| **Ratio** | Fader showing the playback ratio (0.25× to 4×). It stays in sync with the other pitch controls. |
-| **Glide** | Built-in portamento (0–4 s). Any pitch change, including stepped automation, slides to its new value over this time. |
-| **Mode** | **Spectral HQ** gives the best quality (120 ms latency). **Spectral Fast** uses less CPU. **Granular** has the lowest latency (25 ms) and handles very fast glides smoothly. |
-| **Preserve formants / Formant** | Keeps vocals sounding natural (no chipmunk effect), with optional formant shifting. Works in the Spectral modes. |
-| **Mix / Output** | Dry/wet blend (the dry signal is delay-compensated, so there's no phasing) and output level. |
-
-The pitch graph shows the last 6 seconds of applied pitch, so you can watch your automation.
+| **Pitch** | **Semitones** (±24, continuous, so automation curves give smooth glides) · **Cents** (±100) · **Interval** (e.g. *- Octave*, *+ Perfect 5th*) · **Snap to Semitones** (automation moves in stair steps) |
+| **Tuning** | **Source** Hz (the pitch of your sound) · **Destination** Hz (type the frequency you want and the shift is worked out, e.g. 440 → 220 = −12 st) · **Ratio** (0.5× = octave down) |
+| **Glide** | **Glide Time** (0–4 s portamento: any pitch change slides to its new value) · **Pitch Now** |
+| **Voice** | **Preserve Formants** (natural vocals, no chipmunk effect) · **Formant Shift** (Spectral modes only) |
+| **Engine** | **Mode**: *Spectral HQ* is the best quality (120 ms latency). *Spectral Fast* uses less CPU. *Granular* has the lowest latency (25 ms) and handles very fast glides smoothly. Also shows **Latency** and **Version**. |
+| **Output** | **Mix** (the dry signal is delay-compensated, so there's no phasing) · **Output Level** |
+| **Theme** | Background colour: *Monthly* (changes every month) or one of 12 fixed colours |
 
 Latency is reported to the host, and the pitch automation is delayed internally to match. After the DAW's delay compensation, glides land exactly where you drew them on the timeline.
 
@@ -29,8 +33,8 @@ Latency is reported to the host, and the pitch automation is delayed internally 
 
 1. Put **Pitch Shifter** on the track (vocal, synth, 808, etc.).
 2. Automate the **Semitones** parameter:
-   - **FL Studio:** right-click the Pitch knob → *Create automation clip*, or move it while recording.
-   - **Ableton Live:** click *Configure* on the device, move the Pitch knob, then draw in the automation lane.
+   - **FL Studio:** use *Tools → Last tweaked → Create automation clip* after changing Semitones, or move it while recording. You can also find *Semitones* in the plugin's parameter list.
+   - **Ableton Live:** click *Configure* on the device, change Semitones in the plugin, then draw in the automation lane.
    - **Logic / Cubase / Studio One / Reaper:** show the track's automation lane and choose *Semitones*.
 3. Draw a ramp, for example 0 → −12 over a bar, for a classic dive. Curved ramps work too.
 4. For stepped automation (e.g. jumping between notes), raise **Glide** so each jump slides instead of snapping.
