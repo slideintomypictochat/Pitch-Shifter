@@ -50,6 +50,7 @@ private:
         std::function<bool()> enabled;
         std::function<juce::Colour()> swatch;
         std::function<bool()> checked;
+        std::function<juce::String()> dynamicHint;          // overrides hint when set
     };
 
     struct Category
@@ -71,6 +72,8 @@ private:
                     std::function<juce::String()> value, std::function<bool (const juce::String&)> setFromText);
     Item infoItem (const juce::String& label, const juce::String& hint, Icon, std::function<juce::String()> value);
     void setNormalised (juce::RangedAudioParameter*, double value);
+    void buildUpdateCategory();
+    void showUpdateOptions();
 
     Category& currentCategory() { return categories[(size_t) selectedCategory]; }
     Item* currentItem();
@@ -136,6 +139,7 @@ private:
     float meterLevel = 0.0f;
     juce::uint32 lastBlockCount = 0;
     int framesWithoutAudio = 0;
+    bool updateAvailable = false;
     float displayPitch() const;
 
     // interaction state

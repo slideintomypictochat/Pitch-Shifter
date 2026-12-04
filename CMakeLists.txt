@@ -1,6 +1,28 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(PitchShifter VERSION 1.0.0 LANGUAGES C CXX)
+# The version lives in the VERSION file. CI stamps builds as:
+#   recommended  1.2.0          (normal release)
+#   test         1.2.0-test.N   (pre-release for testing)
+#   dev          1.2.0-dev      (local builds)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" PS_BASE_VERSION LIMIT_COUNT 1)
+string(STRIP "${PS_BASE_VERSION}" PS_BASE_VERSION)
+
+project(PitchShifter VERSION ${PS_BASE_VERSION} LANGUAGES C CXX)
+
+set(PITCHSHIFTER_CHANNEL "dev" CACHE STRING "Build channel: dev, test or recommended")
+set_property(CACHE PITCHSHIFTER_CHANNEL PROPERTY STRINGS dev test recommended)
+set(PITCHSHIFTER_BUILD_NUMBER "0" CACHE STRING "Build number used for test builds")
+set(PITCHSHIFTER_UPDATE_REPO "slideintomypictochat/Pitch-Shifter" CACHE STRING
+    "GitHub owner/repo whose releases the built-in updater checks")
+
+if(PITCHSHIFTER_CHANNEL STREQUAL "recommended")
+    set(PS_FULL_VERSION "${PS_BASE_VERSION}")
+elseif(PITCHSHIFTER_CHANNEL STREQUAL "test")
+    set(PS_FULL_VERSION "${PS_BASE_VERSION}-test.${PITCHSHIFTER_BUILD_NUMBER}")
+else()
+    set(PS_FULL_VERSION "${PS_BASE_VERSION}-dev")
+endif()
+message(STATUS "Pitch Shifter ${PS_FULL_VERSION} (${PITCHSHIFTER_CHANNEL} build, updates from ${PITCHSHIFTER_UPDATE_REPO})")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -73,6 +95,7 @@ juce_add_plugin(PitchShifter
     VST3_CATEGORIES             Fx Pitch Shift
     AU_MAIN_TYPE                kAudioUnitType_Effect
     LV2URI                      "https://github.com/slideintomypictochat/Pitch-Shifter"
+    NEEDS_CURL                  TRUE
 )
 
 target_sources(PitchShifter PRIVATE
@@ -80,20 +103,30 @@ target_sources(PitchShifter PRIVATE
     Source/PluginEditor.cpp
     Source/UI/XmbIcons.cpp
     Source/UI/XmbMenu.cpp
+    Source/Update/UpdateManager.cpp
 )
+if(WIN32)
+    target_sources(PitchShifter PRIVATE Source/Update/ElevatedInstall_Windows.cpp)
+endif()
 
 target_include_directories(PitchShifter PRIVATE Source)
 
 target_compile_definitions(PitchShifter PUBLIC
     JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0
 )
 
+set(PS_VERSION_DEFINES
+    PITCHSHIFTER_VERSION_STRING="${PS_FULL_VERSION}"
+    PITCHSHIFTER_BUILD_CHANNEL="${PITCHSHIFTER_CHANNEL}"
+    PITCHSHIFTER_UPDATE_REPO="${PITCHSHIFTER_UPDATE_REPO}")
+target_compile_definitions(PitchShifter PRIVATE ${PS_VERSION_DEFINES})
+
 target_link_libraries(PitchShifter
     PRIVATE
         juce::juce_audio_utils
+        juce::juce_cryptography
         juce::juce_dsp
         signalsmith-stretch
     PUBLIC
@@ -115,4 +148,18 @@ if(PITCHSHIFTER_BUILD_TESTS)
     target_link_libraries(PitchShifterTests PRIVATE signalsmith-stretch)
     enable_testing()
     add_test(NAME dsp COMMAND PitchShifterTests)
+
+    # Updater: version ordering, channel choice, and a full check -> download -> verify ->
+    # install run against a local fake release feed.
+    juce_add_console_app(PitchShifterUpdaterTests PRODUCT_NAME "PitchShifterUpdaterTests" NEEDS_CURL TRUE)
+    target_sources(PitchShifterUpdaterTests PRIVATE Tests/UpdaterTests.cpp Source/Update/UpdateManager.cpp)
+    if(WIN32)
+        target_sources(PitchShifterUpdaterTests PRIVATE Source/Update/ElevatedInstall_Windows.cpp)
+    endif()
+    target_include_directories(PitchShifterUpdaterTests PRIVATE Source)
+    target_compile_definitions(PitchShifterUpdaterTests PRIVATE
+        ${PS_VERSION_DEFINES} JUCE_WEB_BROWSER=0 JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_link_libraries(PitchShifterUpdaterTests PRIVATE
+        juce::juce_audio_processors juce::juce_cryptography juce::juce_recommended_config_flags)
+    add_test(NAME updater COMMAND PitchShifterUpdaterTests)
 endif()

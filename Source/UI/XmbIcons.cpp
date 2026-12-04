@@ -248,6 +248,35 @@ Path XmbIcons::getPath (Icon icon)
         case Icon::Swatch:
             p.addEllipse (0.1f, 0.1f, 0.8f, 0.8f);
             break;
+        case Icon::Download:
+        {
+            // arrow dropping into a tray
+            Path s;
+            s.startNewSubPath (0.5f, 0.08f); s.lineTo (0.5f, 0.52f);
+            s.startNewSubPath (0.1f, 0.58f); s.lineTo (0.1f, 0.88f); s.lineTo (0.9f, 0.88f); s.lineTo (0.9f, 0.58f);
+            p = stroked (s, 0.1f);
+            addArrowHead (p, { 0.5f, 0.66f }, MathConstants<float>::pi, 0.17f);
+            break;
+        }
+        case Icon::Refresh:
+        {
+            Path s;
+            s.addCentredArc (0.5f, 0.52f, 0.34f, 0.34f, 0.0f, 0.5f, MathConstants<float>::twoPi - 0.2f, true);
+            p = stroked (s, 0.09f);
+            addArrowHead (p, { 0.55f, 0.185f }, MathConstants<float>::halfPi, 0.14f);
+            break;
+        }
+        case Icon::Branch:
+        {
+            // two paths splitting: recommended / test
+            Path s;
+            s.startNewSubPath (0.3f, 0.92f); s.lineTo (0.3f, 0.2f);
+            s.startNewSubPath (0.3f, 0.62f); s.cubicTo (0.3f, 0.45f, 0.72f, 0.48f, 0.72f, 0.3f);
+            p = stroked (s, 0.09f);
+            p.addEllipse (0.2f, 0.06f, 0.2f, 0.2f);
+            p.addEllipse (0.62f, 0.12f, 0.2f, 0.2f);
+            break;
+        }
     }
     return p;
 }

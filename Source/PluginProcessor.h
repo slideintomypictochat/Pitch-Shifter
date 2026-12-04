@@ -4,6 +4,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include "DSP/GranularShifter.h"
 #include "DSP/SpectralShifter.h"
+#include "Update/UpdateManager.h"
 
 namespace ParamIDs
 {
@@ -78,6 +79,9 @@ public:
     // Output peak level for the UI meter (linear)
     std::atomic<float> outputPeak { 0.0f };
     std::atomic<juce::uint32> blocksProcessed { 0 };
+
+    // Built-in updater, shared by every instance in this process
+    juce::SharedResourcePointer<UpdateManager> updater;
 
 private:
     void configureMode (Mode newMode);

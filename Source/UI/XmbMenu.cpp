@@ -32,6 +32,7 @@ XmbMenu::XmbMenu (PitchShifterAudioProcessor& p) : processor (p)
     setOpaque (true);
 
     buildMenu();
+    processor.updater->checkIfDue();
     pitchHistory.fill (processor.currentPitch.load());
     startTimerHz (60);
 }
@@ -263,7 +264,6 @@ void XmbMenu::buildMenu()
             const double rate = processor.getSampleRate();
             return rate > 0.0 ? String (1000.0 * processor.currentLatency.load() / rate, 1) + " ms" : String ("-");
         }));
-        c.items.push_back (infoItem ("Version", "Pitch Shifter", Icon::Info, [] { return String (JucePlugin_VersionString); }));
         categories.push_back (std::move (c));
     }
 
@@ -274,6 +274,8 @@ void XmbMenu::buildMenu()
         c.items.push_back (floatItem (ParamIDs::output, "Output Level", "Volume after the shift", Icon::Level, 1.0 / 72.0, 5.0));
         categories.push_back (std::move (c));
     }
+
+    buildUpdateCategory();
 
     // ---- Theme
     {
@@ -295,6 +297,132 @@ void XmbMenu::buildMenu()
         c.scroll = (float) c.selected;
         categories.push_back (std::move (c));
     }
+}
+
+//==============================================================================
+static String shortStatus (const UpdateManager::State& s)
+{
+    using S = UpdateManager::Status;
+    switch (s.status)
+    {
+        case S::Idle:        return "Check for updates";
+        case S::Checking:    return "Checking...";
+        case S::UpToDate:    return "Up to date";
+        case S::Available:   return s.latestVersion + (s.isDowngrade ? "" : " available");
+        case S::Downloading: return "Downloading " + String (roundToInt (s.progress * 100.0f)) + "%";
+        case S::Installing:  return "Installing...";
+        case S::Installed:   return "Restart your DAW";
+        case S::Failed:      return "Failed";
+    }
+    return {};
+}
+
+void XmbMenu::buildUpdateCategory()
+{
+    auto& updater = *processor.updater;
+    Category c { "Update", Icon::Download, {} };
+
+    Item status;
+    status.label = "Software Update";
+    status.icon = Icon::Download;
+    status.value = [&updater] { return shortStatus (updater.getState()); };
+    status.dynamicHint = [&updater]
+    {
+        const auto s = updater.getState();
+        return s.message.isNotEmpty() ? s.message : String ("Click to check GitHub for a newer version");
+    };
+    status.activate = [this] { showUpdateOptions(); };
+    c.items.push_back (status);
+
+    Item channel;
+    channel.label = "Update Channel";
+    channel.hint = "Test builds: newest features, may be unstable";
+    channel.icon = Icon::Branch;
+    channel.discrete = true;
+    channel.pixelsPerStep = 30.0;
+    channel.value = [&updater] { return updater.isTestChannel() ? String ("Test") : String ("Recommended"); };
+    channel.nudge = [&updater] (double steps) { updater.setTestChannel (steps > 0); };
+    channel.activate = [this, &updater]
+    {
+        showChoices ({ "Recommended", "Test" }, updater.isTestChannel() ? 1 : 0,
+                     [&updater] (int i) { updater.setTestChannel (i == 1); });
+    };
+    channel.reset = [&updater] { updater.setTestChannel (false); };
+    c.items.push_back (channel);
+
+    Item autoCheck;
+    autoCheck.label = "Check Automatically";
+    autoCheck.hint = "Looks for updates once a day when the plugin window opens";
+    autoCheck.icon = Icon::Clock;
+    autoCheck.discrete = true;
+    autoCheck.value = [&updater] { return updater.isAutoCheckEnabled() ? String ("On") : String ("Off"); };
+    autoCheck.activate = [&updater] { updater.setAutoCheckEnabled (! updater.isAutoCheckEnabled()); };
+    autoCheck.nudge = [&updater] (double steps) { updater.setAutoCheckEnabled (steps > 0); };
+    autoCheck.reset = [&updater] { updater.setAutoCheckEnabled (true); };
+    c.items.push_back (autoCheck);
+
+    Item checkNow;
+    checkNow.label = "Check Now";
+    checkNow.hint = "Look for a newer version on GitHub";
+    checkNow.icon = Icon::Refresh;
+    checkNow.activate = [&updater] { updater.checkNow(); };
+    c.items.push_back (checkNow);
+
+    c.items.push_back (infoItem ("Installed Version", "The version you're running now", Icon::Info,
+                                 [] { return UpdateManager::getCurrentVersion(); }));
+
+    categories.push_back (std::move (c));
+}
+
+void XmbMenu::showUpdateOptions()
+{
+    auto& updater = *processor.updater;
+    const auto s = updater.getState();
+    using S = UpdateManager::Status;
+
+    StringArray names;
+    std::vector<std::function<void()>> actions;
+    auto add = [&] (const String& name, std::function<void()> action) { names.add (name); actions.push_back (std::move (action)); };
+    auto openPage = [url = s.releaseUrl] { if (url.isNotEmpty()) URL (url).launchInDefaultBrowser(); };
+
+    switch (s.status)
+    {
+        case S::Available:
+            add ((s.isDowngrade ? "Switch to " : "Install ") + s.latestVersion, [&updater] { updater.installLatest(); });
+            add ("View Release Notes", openPage);
+            add ("Not Now", [] {});
+            break;
+
+        case S::Installed:
+            add ("View Release Notes", openPage);
+            add ("OK", [] {});
+            break;
+
+        case S::Failed:
+            add ("Try Again", [&updater] { updater.checkNow(); });
+            if (s.downloadedFolder.isDirectory())
+                add ("Show Download", [folder = s.downloadedFolder] { folder.revealToUser(); });
+            if (s.releaseUrl.isNotEmpty())
+                add ("Open Release Page", openPage);
+            add ("Cancel", [] {});
+            break;
+
+        case S::Checking:
+        case S::Downloading:
+        case S::Installing:
+            return;   // busy
+
+        case S::Idle:
+        case S::UpToDate:
+            updater.checkNow();
+            return;
+    }
+
+    openPanel ("Software Update", names, -1, [actions] (int i)
+    {
+        if (isPositiveAndBelow (i, (int) actions.size()))
+            actions[(size_t) i]();
+    });
 }
 
 //==============================================================================
@@ -662,6 +790,13 @@ void XmbMenu::paintStatus (Graphics& g)
                        + String (now.getHours()).paddedLeft ('0', 2) + ":" + String (now.getMinutes()).paddedLeft ('0', 2);
     drawShadowText (g, clock, { 380.0f, 6.0f, 206.0f, 18.0f }, 15.0f, false, Justification::centredRight, 1.0f);
 
+    if (updateAvailable)
+    {
+        g.setColour (Colour (0xffff5a4a));
+        g.fillEllipse (16.0f, 11.0f, 8.0f, 8.0f);
+        drawShadowText (g, "Update available", { 30.0f, 6.0f, 200.0f, 18.0f }, 13.0f, false, Justification::centredLeft, 0.95f);
+    }
+
     // Output level shown as a battery-style meter.
     const Rectangle<float> body (594.0f, 9.0f, 26.0f, 13.0f);
     g.setColour (Colours::black.withAlpha (0.25f));
@@ -689,6 +824,17 @@ void XmbMenu::paintCategories (Graphics& g)
         const float alpha = 0.7f + 0.3f * focus;
         XmbIcons::draw (g, categories[(size_t) i].icon, Rectangle<float> (size, size).withCentre ({ x, Layout::categoryY }),
                         alpha, i == selectedCategory);
+
+        if (categories[(size_t) i].icon == Icon::Download && updateAvailable)
+        {
+            const auto dot = Rectangle<float> (11.0f, 11.0f).withCentre ({ x + size * 0.42f, Layout::categoryY - size * 0.4f });
+            g.setColour (Colours::black.withAlpha (0.3f));
+            g.fillEllipse (dot.translated (0.0f, 1.0f));
+            g.setColour (Colour (0xffff5a4a));
+            g.fillEllipse (dot);
+            g.setColour (Colours::white);
+            g.drawEllipse (dot, 1.3f);
+        }
 
         if (focus > 0.01f)
             drawShadowText (g, categories[(size_t) i].name, { x - 60.0f, Layout::categoryY + 30.0f, 120.0f, 16.0f },
@@ -732,11 +878,12 @@ void XmbMenu::paintItems (Graphics& g)
                             alpha * (1.0f - panel.slide));
         }
 
-        if (selected && focus > 0.5f && it.hint.isNotEmpty() && rel > -0.5f)
+        const auto hint = it.dynamicHint ? it.dynamicHint() : it.hint;
+        if (selected && focus > 0.5f && hint.isNotEmpty() && rel > -0.5f)
         {
             // Keep the hint clear of the options panel while it is open.
             const float right = logicalWidth - 16.0f - Layout::panelWidth * panel.slide;
-            drawShadowText (g, it.hint, { Layout::columnX + 30.0f, y + 12.0f, right - Layout::columnX - 30.0f, 15.0f },
+            drawShadowText (g, hint, { Layout::columnX + 30.0f, y + 12.0f, right - Layout::columnX - 30.0f, 15.0f },
                             11.5f, false, Justification::centredLeft, 0.75f * itemsAlpha * focus);
         }
     }
@@ -785,6 +932,11 @@ void XmbMenu::timerCallback()
 
     pitchHistory[(size_t) historyPos] = displayPitch();
     historyPos = (historyPos + 1) % historySize;
+
+    {
+        const auto us = processor.updater->getState();
+        updateAvailable = us.status == UpdateManager::Status::Available && ! us.isDowngrade;
+    }
 
     const float peak = processor.outputPeak.exchange (0.0f);
     meterLevel = peak > meterLevel ? peak : meterLevel * 0.92f;

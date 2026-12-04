@@ -91,6 +91,8 @@ PitchShifterAudioProcessor::PitchShifterAudioProcessor()
     formantShParam = apvts.getRawParameterValue (ParamIDs::formantShift);
     mixParam       = apvts.getRawParameterValue (ParamIDs::mix);
     outputParam    = apvts.getRawParameterValue (ParamIDs::output);
+
+    updater->setPluginFormat (wrapperType);
 }
 
 bool PitchShifterAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const

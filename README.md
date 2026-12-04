@@ -23,8 +23,9 @@ The bright line in the background waves is a live trace of the last 5 seconds of
 | **Tuning** | **Source** Hz (the pitch of your sound) · **Destination** Hz (type the frequency you want and the shift is worked out, e.g. 440 → 220 = −12 st) · **Ratio** (0.5× = octave down) |
 | **Glide** | **Glide Time** (0–4 s portamento: any pitch change slides to its new value) · **Pitch Now** |
 | **Voice** | **Preserve Formants** (natural vocals, no chipmunk effect) · **Formant Shift** (Spectral modes only) |
-| **Engine** | **Mode**: *Spectral HQ* is the best quality (120 ms latency). *Spectral Fast* uses less CPU. *Granular* has the lowest latency (25 ms) and handles very fast glides smoothly. Also shows **Latency** and **Version**. |
+| **Engine** | **Mode**: *Spectral HQ* is the best quality (120 ms latency). *Spectral Fast* uses less CPU. *Granular* has the lowest latency (25 ms) and handles very fast glides smoothly. Also shows **Latency**. |
 | **Output** | **Mix** (the dry signal is delay-compensated, so there's no phasing) · **Output Level** |
+| **Update** | **Software Update** (check, install, release notes) · **Update Channel** (*Recommended* or *Test*) · **Check Automatically** · **Check Now** · **Installed Version** |
 | **Theme** | Background colour: *Monthly* (changes every month) or one of 12 fixed colours |
 
 Latency is reported to the host, and the pitch automation is delayed internally to match. After the DAW's delay compensation, glides land exactly where you drew them on the timeline.
@@ -43,7 +44,7 @@ Tip: for very fast or extreme glides (riser FX, tape-stop dives), try **Granular
 
 ## Installing
 
-Pre-built plugins for Windows, macOS and Linux come from the GitHub Actions workflow (*Actions* tab → latest run → *Artifacts*). Copy the plugin to your system's plugin folder:
+Download the zip for your system from the [Releases](../../releases) page (or, for any commit, from the *Actions* tab → a run → *Artifacts*). Copy the plugin to your system's plugin folder:
 
 | OS | VST3 | Other |
 |---|---|---|
@@ -52,6 +53,46 @@ Pre-built plugins for Windows, macOS and Linux come from the GitHub Actions work
 | Linux | `~/.vst3/` | LV2: `~/.lv2/` |
 
 Then rescan plugins in your DAW. On macOS the builds aren't signed, so you may need to run `xattr -cr` on the plugin after copying it.
+
+## Updates
+
+The plugin can update itself from this repository's GitHub Releases. Open the **Update** category:
+
+- **Software Update** shows whether a newer version is out. Click it to check, then pick *Install*. The plugin downloads the zip for your system, checks it against the release's `SHA256SUMS.txt`, and replaces the plugin that is currently loaded (VST3, AU, LV2 or Standalone, whichever your DAW is using). **Restart your DAW** to start using the new version.
+- **Update Channel**:
+  - *Recommended* only sees normal releases.
+  - *Test* also sees test builds (pre-releases), so you can try changes before they're recommended.
+
+  Switching from a test build back to *Recommended* offers the recommended version, even though its number is lower.
+- **Check Automatically** looks once a day, when the plugin window opens. A red dot on the Update icon and *Update available* in the corner tell you when there's something new. Nothing is installed without you clicking *Install*.
+
+Notes:
+- **Windows:** VST3 plugins usually live in `C:\Program Files`. If that folder isn't writable, Windows asks for permission (a UAC prompt) to install the update.
+- **macOS:** if your DAW refuses to load the updated plugin, run `xattr -cr` on it, as when you first installed it.
+- If an install can't finish, *Show Download* opens the downloaded files so you can copy them by hand.
+- Settings (channel, auto-check) are stored per user and shared by every DAW.
+
+### Publishing builds
+
+Releases are made by the **Build** workflow:
+
+| Build | How | Version / tag |
+|---|---|---|
+| Test | *Actions* → *Build* → *Run workflow* → release: **test** (any branch) | `X.Y.Z-test.N` (a pre-release) |
+| Recommended | *Actions* → *Build* → *Run workflow* → release: **recommended**, or push a tag `vX.Y.Z` | `X.Y.Z` |
+
+`X.Y.Z` comes from the `VERSION` file, and `N` is the workflow run number. Test builds count as *older* than the release with the same number (`1.1.0-test.5` < `1.1.0`). Before making test builds of the next version, bump `VERSION` first (e.g. to `1.1.0`). Builds from normal pushes are "dev" builds and are never published.
+
+If macOS runners aren't available, untick **macOS** when running the workflow so the release isn't held up.
+
+**The update check needs public releases.** GitHub only serves releases of a private repository to people who are signed in, so the plugin can't see them. Either make this repository public, or publish releases to a separate public repository:
+
+1. Create a public repo (e.g. `Pitch-Shifter-Releases`).
+2. In this repo's *Settings* → *Secrets and variables* → *Actions*:
+   - add a **variable** `RELEASES_REPO` = `owner/Pitch-Shifter-Releases`;
+   - add a **secret** `RELEASES_TOKEN`: a fine-grained token with *Contents: read and write* on that repo.
+
+Builds made after that check the releases repo for updates, and the workflow publishes there.
 
 ## Building from source
 
@@ -74,7 +115,7 @@ The plugins end up in `build/PitchShifter_artefacts/Release/`.
 On Linux, install the JUCE dependencies first:
 
 ```bash
-sudo apt-get install libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libxext-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev
+sudo apt-get install libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libxext-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev libcurl4-openssl-dev
 ```
 
 ## How it works
@@ -82,6 +123,7 @@ sudo apt-get install libasound2-dev libx11-dev libxrandr-dev libxinerama-dev lib
 - `Source/DSP/SpectralShifter.h` is a phase-vocoder pitch shifter built on [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (MIT). The library is vendored in `ThirdParty/` with a small patch (marked `[Pitch Shifter patch]`). The patch fixes pitch errors of up to ~30 cents on low notes and large downward shifts. With it, shifted tones land within 0.1 cent.
 - `Source/DSP/GranularShifter.h` is a two-head delay-line ("tape splice") shifter. Its ratio can change every sample, which suits fast glides. At 0 semitones it becomes a clean delay.
 - `Tests/DspTests.cpp` holds offline tests. They check each engine hits the right frequency for a range of shifts and glides, and that the glide midpoint lands on time.
+- `Source/Update/` is the updater. `Tests/UpdaterTests.cpp` runs a full check → download → verify → install cycle against a fake release feed on disk (`PITCHSHIFTER_UPDATE_FEED` overrides the feed URL; `file://` works).
 
 ## License
 

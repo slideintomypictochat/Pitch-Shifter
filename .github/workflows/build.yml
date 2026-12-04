@@ -1,27 +1,104 @@
 name: Build
 
+# Every push builds and tests the plugin (a "dev" build, no release).
+#
+# Publishing a release that the in-plugin updater can see:
+#   - Test build:        Actions -> Build -> Run workflow -> release: test
+#                        Published as a pre-release vX.Y.Z-test.N (X.Y.Z from the VERSION file).
+#   - Recommended build: Actions -> Build -> Run workflow -> release: recommended
+#                        (or push a tag vX.Y.Z that matches the VERSION file).
+#
+# Releases go to this repository, or to the repository in the RELEASES_REPO variable
+# (e.g. a public "Pitch-Shifter-Releases" repo when this one is private). Publishing to
+# another repository needs a RELEASES_TOKEN secret with write access to it.
+
 on:
   push:
+    branches: ['**']
+    tags: ['v*', '!v*-*']   # test tags (vX.Y.Z-test.N) are created by this workflow; don't rebuild them
   pull_request:
   workflow_dispatch:
+    inputs:
+      release:
+        description: Publish a release for the in-plugin updater
+        type: choice
+        options: [none, test, recommended]
+        default: none
+      macos:
+        description: Build macOS (turn off if macOS runners are unavailable)
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
 
 jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-24.04
+    outputs:
+      channel: ${{ steps.info.outputs.channel }}
+      version: ${{ steps.info.outputs.version }}
+      tag: ${{ steps.info.outputs.tag }}
+      publish: ${{ steps.info.outputs.publish }}
+      repo: ${{ steps.info.outputs.repo }}
+      matrix: ${{ steps.info.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out version and channel
+        id: info
+        shell: bash
+        env:
+          RELEASE_INPUT: ${{ github.event.inputs.release }}
+          MACOS_INPUT: ${{ github.event.inputs.macos }}
+          RELEASES_REPO: ${{ vars.RELEASES_REPO }}
+        run: |
+          set -euo pipefail
+          BASE=$(tr -d '[:space:]' < VERSION)
+          CHANNEL=dev
+          PUBLISH=false
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            CHANNEL=recommended
+            if [[ "$GITHUB_REF_NAME" != "v$BASE" ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match the VERSION file ($BASE)"; exit 1
+            fi
+          elif [[ "${RELEASE_INPUT:-none}" != "none" ]]; then
+            CHANNEL=$RELEASE_INPUT
+          fi
+
+          case "$CHANNEL" in
+            recommended) VERSION=$BASE; PUBLISH=true ;;
+            test)        VERSION="$BASE-test.$GITHUB_RUN_NUMBER"; PUBLISH=true ;;
+            *)           VERSION="$BASE-dev" ;;
+          esac
+
+          REPO=${RELEASES_REPO:-$GITHUB_REPOSITORY}
+
+          MATRIX='[{"name":"Windows","os":"windows-latest","pluginval":"https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip"},{"name":"Linux","os":"ubuntu-24.04","pluginval":"https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip"}'
+          if [[ "${MACOS_INPUT:-true}" != "false" ]]; then
+            MATRIX+=',{"name":"macOS","os":"macos-latest","pluginval":"https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip"}'
+          fi
+          MATRIX+=']'
+
+          {
+            echo "channel=$CHANNEL"
+            echo "version=$VERSION"
+            echo "tag=v$VERSION"
+            echo "publish=$PUBLISH"
+            echo "repo=$REPO"
+            echo "matrix=$MATRIX"
+          } >> "$GITHUB_OUTPUT"
+          echo "### $VERSION ($CHANNEL build)" >> "$GITHUB_STEP_SUMMARY"
+
   build:
     name: ${{ matrix.name }}
+    needs: prepare
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Windows
-            os: windows-latest
-            pluginval: https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip
-          - name: macOS
-            os: macos-latest
-            pluginval: https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
-          - name: Linux
-            os: ubuntu-24.04
-            pluginval: https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
 
     steps:
       - uses: actions/checkout@v4
@@ -32,17 +109,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build libasound2-dev libx11-dev libxrandr-dev libxinerama-dev \
             libxcursor-dev libxcomposite-dev libxext-dev libfreetype-dev libfontconfig1-dev \
-            libgl1-mesa-dev xvfb
+            libgl1-mesa-dev libcurl4-openssl-dev xvfb
 
       - name: Configure
         shell: bash
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DPITCHSHIFTER_CHANNEL=${{ needs.prepare.outputs.channel }} \
+            -DPITCHSHIFTER_BUILD_NUMBER=${{ github.run_number }} \
+            -DPITCHSHIFTER_UPDATE_REPO=${{ needs.prepare.outputs.repo }}
 
       - name: Build
         shell: bash
         run: cmake --build build --config Release --parallel 4
 
-      - name: DSP tests
+      - name: Tests (DSP and updater)
         shell: bash
         run: ctest --test-dir build -C Release --output-on-failure
 
@@ -58,16 +139,68 @@ jobs:
             Linux)   xvfb-run -a ./pluginval --strictness-level 5 --validate-in-process --validate "$VST3" ;;
           esac
 
-      - name: Collect plugins
+      # The zip layout (VST3/, AU/, LV2/, Standalone/ at the top) is what the updater expects.
+      - name: Package
         shell: bash
         run: |
           mkdir -p dist
-          cp -R "build/PitchShifter_artefacts/Release/VST3" dist/
-          [ -d "build/PitchShifter_artefacts/Release/AU" ]  && cp -R "build/PitchShifter_artefacts/Release/AU" dist/ || true
-          [ -d "build/PitchShifter_artefacts/Release/LV2" ] && cp -R "build/PitchShifter_artefacts/Release/LV2" dist/ || true
-          cp -R "build/PitchShifter_artefacts/Release/Standalone" dist/
+          OUT="build/PitchShifter_artefacts/Release"
+          for f in VST3 AU LV2 Standalone; do
+            [ -d "$OUT/$f" ] && cp -R "$OUT/$f" dist/
+          done
+          ZIP="PitchShifter-${{ matrix.name }}.zip"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            (cd dist && 7z a -tzip "../$ZIP" . > /dev/null)
+          else
+            (cd dist && zip -qr -X "../$ZIP" .)
+          fi
+          ls -l "$ZIP"
 
       - uses: actions/upload-artifact@v4
         with:
           name: PitchShifter-${{ matrix.name }}
-          path: dist
+          path: PitchShifter-${{ matrix.name }}.zip
+          compression-level: 0
+
+  release:
+    name: Publish ${{ needs.prepare.outputs.channel }} release
+    needs: [prepare, build]
+    # Recommended releases need every platform to pass. Test releases publish whatever built.
+    if: >-
+      ${{ always() && needs.prepare.result == 'success' && needs.prepare.outputs.publish == 'true' &&
+          (needs.build.result == 'success' || (needs.prepare.outputs.channel == 'test' && needs.build.result == 'failure')) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: PitchShifter-*
+          merge-multiple: true
+
+      - name: Create release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
+          REPO: ${{ needs.prepare.outputs.repo }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+        run: |
+          set -euo pipefail
+          cd artifacts
+          ls -l
+          [ -n "$(ls PitchShifter-*.zip 2>/dev/null)" ] || { echo "::error::No builds to publish"; exit 1; }
+          sha256sum PitchShifter-*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+          ARGS=(--repo "$REPO" --title "Pitch Shifter $VERSION")
+          if [ "$CHANNEL" = "test" ]; then
+            ARGS+=(--prerelease --notes "Test build from \`${GITHUB_SHA::7}\` on \`$GITHUB_REF_NAME\`. Switch the plugin's Update Channel to *Test* to get it.")
+          else
+            ARGS+=(--latest --notes "Pitch Shifter $VERSION (built from \`${GITHUB_SHA::7}\`).")
+          fi
+          if [ "$REPO" = "$GITHUB_REPOSITORY" ]; then
+            ARGS+=(--target "$GITHUB_SHA")
+          fi
+          gh release create "$TAG" PitchShifter-*.zip SHA256SUMS.txt "${ARGS[@]}"
+          echo "Published $TAG to https://github.com/$REPO/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"

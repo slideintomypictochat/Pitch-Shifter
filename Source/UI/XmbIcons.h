@@ -5,9 +5,9 @@
 enum class Icon
 {
     // categories
-    Note, Fork, Glide, Mic, Gear, Speaker, Palette,
+    Note, Fork, Glide, Mic, Gear, Speaker, Palette, Download,
     // items
-    Sharp, Cents, Interval, Snap, Target, Ratio, Clock, Wave, Arrows, Info, Mix, Level, Swatch
+    Sharp, Cents, Interval, Snap, Target, Ratio, Clock, Wave, Arrows, Info, Mix, Level, Swatch, Refresh, Branch
 };
 
 namespace XmbIcons
