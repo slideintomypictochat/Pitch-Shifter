@@ -17,15 +17,30 @@ class SpectralShifter
 public:
     enum class Quality { High, Fast };
 
-    void prepare (double sampleRate, int numChannels, Quality quality)
+    /** latencyLevel: 0 = Normal (120 ms, best for bass), 1 = Low (60 ms), 2 = Lowest (30 ms).
+        Shorter analysis blocks lower the latency but blur low notes: Low is fine above
+        ~100 Hz, Lowest above ~200 Hz (vocals, leads). */
+    void prepare (double sampleRate, int numChannels, Quality quality, int latencyLevel = 0)
     {
         channels = numChannels;
         sr = sampleRate;
 
+        static constexpr double hqBlock[3]   = { 0.12, 0.06, 0.03 };
+        static constexpr double fastBlock[3] = { 0.10, 0.05, 0.025 };
+        const int level = std::clamp (latencyLevel, 0, 2);
+
         if (quality == Quality::High)
-            stretch.presetDefault (numChannels, (float) sampleRate, false);
+        {
+            const int block = (int) (sampleRate * hqBlock[level]);
+            stretch.configure (numChannels, block, block / 4, false);
+        }
         else
-            stretch.presetCheaper (numChannels, (float) sampleRate, true);
+        {
+            // Normal splits the computation over the interval (smoother CPU, one interval more
+            // latency); the low-latency settings don't.
+            const int block = (int) (sampleRate * fastBlock[level]);
+            stretch.configure (numChannels, block, (int) (block * 0.4), level == 0);
+        }
 
         inPtrs.assign ((size_t) numChannels, nullptr);
         outPtrs.assign ((size_t) numChannels, nullptr);

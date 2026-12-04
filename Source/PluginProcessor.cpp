@@ -49,6 +49,10 @@ APVTS::ParameterLayout PitchShifterAudioProcessor::createParameterLayout()
         ParameterID { ParamIDs::mode, 1 }, "Mode",
         StringArray { "Spectral HQ", "Spectral Fast", "Granular" }, 0));
 
+    layout.add (std::make_unique<AudioParameterChoice> (
+        ParameterID { ParamIDs::latency, 1 }, "Latency",
+        StringArray { "Normal", "Low", "Lowest" }, 0));
+
     layout.add (std::make_unique<AudioParameterBool> (
         ParameterID { ParamIDs::formant, 1 }, "Preserve Formants", false));
 
@@ -87,12 +91,25 @@ PitchShifterAudioProcessor::PitchShifterAudioProcessor()
     snapParam      = apvts.getRawParameterValue (ParamIDs::snap);
     glideParam     = apvts.getRawParameterValue (ParamIDs::glide);
     modeParam      = apvts.getRawParameterValue (ParamIDs::mode);
+    latencyParam   = apvts.getRawParameterValue (ParamIDs::latency);
     formantParam   = apvts.getRawParameterValue (ParamIDs::formant);
     formantShParam = apvts.getRawParameterValue (ParamIDs::formantShift);
     mixParam       = apvts.getRawParameterValue (ParamIDs::mix);
     outputParam    = apvts.getRawParameterValue (ParamIDs::output);
 
     updater->setPluginFormat (wrapperType);
+    startTimerHz (10); // key detection runs here, off the audio thread
+}
+
+PitchShifterAudioProcessor::~PitchShifterAudioProcessor()
+{
+    stopTimer();
+}
+
+int PitchShifterAudioProcessor::getOriginalKey() const
+{
+    const int manual = originalKey.load();
+    return manual >= 0 ? manual : keyDetector.getResult().key;
 }
 
 bool PitchShifterAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -117,12 +134,16 @@ void PitchShifterAudioProcessor::prepareToPlay (double sampleRate, int samplesPe
     maxBlock = juce::jmax (1, samplesPerBlock);
     const int numCh = juce::jmax (1, getTotalNumOutputChannels());
 
-    spectralHQ.prepare (sampleRate, numCh, SpectralShifter::Quality::High);
-    spectralFast.prepare (sampleRate, numCh, SpectralShifter::Quality::Fast);
     granular.prepare (sampleRate, numCh, 50.0);
-
-    const int maxLatency = juce::jmax (spectralHQ.getLatencySamples(), spectralFast.getLatencySamples(),
-                                       granular.getLatencySamples());
+    int maxLatency = granular.getLatencySamples();
+    for (int level = 0; level < numLatencyLevels; ++level)
+    {
+        spectralHQ[(size_t) level].prepare (sampleRate, numCh, SpectralShifter::Quality::High, level);
+        spectralFast[(size_t) level].prepare (sampleRate, numCh, SpectralShifter::Quality::Fast, level);
+        maxLatency = juce::jmax (maxLatency, spectralHQ[(size_t) level].getLatencySamples(),
+                                 spectralFast[(size_t) level].getLatencySamples());
+    }
+    keyDetector.prepare (sampleRate);
     juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) maxBlock, (juce::uint32) numCh };
     dryDelay.setMaximumDelayInSamples (maxLatency + 1);
     dryDelay.prepare (spec);
@@ -139,19 +160,21 @@ void PitchShifterAudioProcessor::prepareToPlay (double sampleRate, int samplesPe
     glideSamplesLeft = 0;
     glideStep = 0.0;
 
-    configureMode ((Mode) juce::roundToInt (modeParam->load()));
+    configureMode ((Mode) juce::roundToInt (modeParam->load()), juce::roundToInt (latencyParam->load()));
 }
 
-void PitchShifterAudioProcessor::configureMode (Mode newMode)
+void PitchShifterAudioProcessor::configureMode (Mode newMode, int latencyLevel)
 {
     activeMode = newMode;
+    activeLatencyLevel = juce::jlimit (0, numLatencyLevels - 1, latencyLevel);
+    const auto l = (size_t) activeLatencyLevel;
 
     int latency = 0;
     switch (newMode)
     {
-        case Mode::SpectralHQ:   spectralHQ.reset();   latency = spectralHQ.getLatencySamples();   break;
-        case Mode::SpectralFast: spectralFast.reset(); latency = spectralFast.getLatencySamples(); break;
-        case Mode::Granular:     granular.reset();     latency = granular.getLatencySamples();     break;
+        case Mode::SpectralHQ:   spectralHQ[l].reset();   latency = spectralHQ[l].getLatencySamples();   break;
+        case Mode::SpectralFast: spectralFast[l].reset(); latency = spectralFast[l].getLatencySamples(); break;
+        case Mode::Granular:     granular.reset();        latency = granular.getLatencySamples();        break;
     }
 
     dryDelay.reset();
@@ -183,8 +206,12 @@ void PitchShifterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     }
 
     const auto requestedMode = (Mode) juce::roundToInt (modeParam->load());
-    if (requestedMode != activeMode)
-        configureMode (requestedMode);
+    const int requestedLatency = juce::roundToInt (latencyParam->load());
+    if (requestedMode != activeMode || requestedLatency != activeLatencyLevel)
+        configureMode (requestedMode, requestedLatency);
+
+    // The key detector listens to the original (unshifted) input.
+    keyDetector.push (buffer.getArrayOfReadPointers(), numCh, numSamples);
 
     // ---- Pitch glide --------------------------------------------------------------------
     // Every change of target starts a linear ramp (in semitones) lasting "Glide Time".
@@ -227,15 +254,16 @@ void PitchShifterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const bool preserve = formantParam->load() >= 0.5f;
     const float fShift = formantShParam->load();
 
+    const auto l = (size_t) activeLatencyLevel;
     switch (activeMode)
     {
         case Mode::SpectralHQ:
-            spectralHQ.setFormants (preserve, fShift);
-            spectralHQ.process (io, numCh, numSamples, pitchCurve.data());
+            spectralHQ[l].setFormants (preserve, fShift);
+            spectralHQ[l].process (io, numCh, numSamples, pitchCurve.data());
             break;
         case Mode::SpectralFast:
-            spectralFast.setFormants (preserve, fShift);
-            spectralFast.process (io, numCh, numSamples, pitchCurve.data());
+            spectralFast[l].setFormants (preserve, fShift);
+            spectralFast[l].process (io, numCh, numSamples, pitchCurve.data());
             break;
         case Mode::Granular:
             for (int i = 0; i < numSamples; ++i)
@@ -321,6 +349,13 @@ void PitchShifterAudioProcessor::getStateInformation (juce::MemoryBlock& destDat
     state.setProperty ("sourceFrequency", (double) sourceFrequency.load(), nullptr);
     state.setProperty ("theme", themeIndex.load(), nullptr);
     state.setProperty ("editorWidth", editorWidth.load(), nullptr);
+    state.setProperty ("originalKey", originalKey.load(), nullptr);
+    {
+        juce::StringArray values;
+        for (float v : keyDetector.getState())
+            values.add (juce::String (v, 5));
+        state.setProperty ("keyEvidence", values.joinIntoString (" "), nullptr);
+    }
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
@@ -335,6 +370,16 @@ void PitchShifterAudioProcessor::setStateInformation (const void* data, int size
             sourceFrequency = (float) (double) state.getProperty ("sourceFrequency", 440.0);
             themeIndex = (int) state.getProperty ("theme", 0);
             editorWidth = (int) state.getProperty ("editorWidth", 640);
+            originalKey = juce::jlimit (-1, 23, (int) state.getProperty ("originalKey", -1));
+
+            const auto values = juce::StringArray::fromTokens (state.getProperty ("keyEvidence", "").toString(), " ", "");
+            if (values.size() == KeyDetector::stateSize)
+            {
+                KeyDetector::State evidence {};
+                for (int i = 0; i < KeyDetector::stateSize; ++i)
+                    evidence[(size_t) i] = values[i].getFloatValue();
+                keyDetector.setState (evidence);
+            }
             apvts.replaceState (state);
         }
     }

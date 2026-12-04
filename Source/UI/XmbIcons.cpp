@@ -266,6 +266,29 @@ Path XmbIcons::getPath (Icon icon)
             addArrowHead (p, { 0.55f, 0.185f }, MathConstants<float>::halfPi, 0.14f);
             break;
         }
+        case Icon::Keys:
+        {
+            // a small piano keyboard: outline, key dividers, three black keys
+            Path s;
+            s.addRoundedRectangle (0.06f, 0.18f, 0.88f, 0.64f, 0.06f);
+            for (float x : { 0.28f, 0.5f, 0.72f })
+            {
+                s.startNewSubPath (x, 0.52f);
+                s.lineTo (x, 0.82f);
+            }
+            p = stroked (s, 0.07f);
+            for (float x : { 0.28f, 0.5f, 0.72f })
+                p.addRectangle (x - 0.07f, 0.18f, 0.14f, 0.36f);
+            break;
+        }
+        case Icon::Search:
+        {
+            Path s;
+            s.addEllipse (0.12f, 0.12f, 0.52f, 0.52f);
+            s.startNewSubPath (0.56f, 0.56f); s.lineTo (0.88f, 0.88f);
+            p = stroked (s, 0.1f);
+            break;
+        }
         case Icon::Branch:
         {
             // two paths splitting: recommended / test

@@ -2,6 +2,9 @@
 #include "DSP/GranularShifter.h"
 #include "DSP/SpectralShifter.h"
 #include "PitchMath.h"
+#include "KeyMath.h"
+#include "DSP/KeyDetector.h"
+#include <cstdint>
 
 #include <cstdio>
 #include <cmath>
@@ -69,12 +72,13 @@ static std::vector<float> render (Engine engine, double inFreq, int total,
     return L;
 }
 
-static void testEngine (const char* name, Engine engine, int latency)
+static void testEngine (const char* name, Engine engine, int latency,
+                        std::vector<double> shifts = { -12.0, -7.0, 0.0, 5.0, 12.0, -24.0 })
 {
     const int total = (int) (sr * 2.0);
     char label[128];
 
-    for (double st : { -12.0, -7.0, 0.0, 5.0, 12.0, -24.0 })
+    for (double st : shifts)
     {
         auto out = render (engine, 440.0, total, [st] (int) { return (float) st; });
         const double f = measureFrequency (out, (size_t) (sr * 0.5) + (size_t) latency, (size_t) total);
@@ -96,6 +100,84 @@ static void testEngine (const char* name, Engine engine, int latency)
     const double expMid = 440.0 * pitchmath::semitonesToRatio (6.0);
     std::snprintf (label, sizeof (label), "%s glide midpoint (~+6 st)", name);
     check (std::abs (fMid / expMid - 1.0) < 0.03, label, fMid, expMid);
+}
+
+// ---- key detection ------------------------------------------------------------------------
+struct TestChord { int root; bool minor; };
+
+/** A synthetic beat: pad chords, bass on the root, an arpeggio, kick and hats. */
+static std::vector<float> makeSong (double rate, const std::vector<TestChord>& progression, double detuneCents)
+{
+    const int total = (int) (rate * 20.0);
+    const double beat = 0.5, tune = std::pow (2.0, detuneCents / 1200.0);
+    std::vector<float> x ((size_t) total);
+    uint32_t noise = 12345;
+    auto hz = [tune] (int midi) { return 440.0 * tune * std::pow (2.0, (midi - 69) / 12.0); };
+
+    for (int i = 0; i < total; ++i)
+    {
+        const double t = i / rate;
+        const auto& c = progression[(size_t) (t / (beat * 4)) % progression.size()];
+        const int notes[3] = { c.root, c.root + (c.minor ? 3 : 4), c.root + 7 };
+        double v = 0.0;
+        for (int n : notes)
+            for (int h = 1; h <= 6; ++h) v += 0.08 * std::sin (2 * M_PI * hz (n + 60) * h * t) / h;
+        for (int h = 1; h <= 4; ++h) v += 0.25 * std::sin (2 * M_PI * hz (c.root + 36) * h * t) / (h * h);
+        v += 0.06 * std::sin (2 * M_PI * hz (notes[(int) (t / 0.25) % 3] + 72) * t);
+        const double tb = std::fmod (t, beat), th = std::fmod (t + beat / 2, beat);
+        v += 0.6 * std::exp (-tb * 25) * std::sin (2 * M_PI * (45 + 60 * std::exp (-tb * 40)) * tb);
+        noise = noise * 1664525u + 1013904223u;
+        v += 0.05 * std::exp (-th * 60) * ((noise >> 8) / 8388608.0 - 1.0);
+        x[(size_t) i] = (float) (0.3 * v);
+    }
+    return x;
+}
+
+static void testKeyDetection()
+{
+    struct Case { const char* name; std::vector<TestChord> chords; int key; bool clear; };
+    const std::vector<Case> cases {
+        { "A minor (Am Dm E Am)",   { { 9, true }, { 2, true }, { 4, false }, { 9, true } },  keymath::makeKey (9, true),  true },
+        { "G minor (Gm Gm Eb D)",   { { 7, true }, { 7, true }, { 3, false }, { 2, false } }, keymath::makeKey (7, true),  true },
+        { "C major (C C F G)",      { { 0, false }, { 0, false }, { 5, false }, { 7, false } }, keymath::makeKey (0, false), true },
+        { "Ab major (Ab Db Eb Ab)", { { 8, false }, { 1, false }, { 3, false }, { 8, false } }, keymath::makeKey (8, false), true },
+        // Same chords in a different order (these can only be told apart by ear):
+        // the relative key must at least be offered.
+        { "F minor (Fm Db Ab Eb)",  { { 5, true }, { 1, false }, { 8, false }, { 3, false } }, keymath::makeKey (5, true),  false },
+        { "D major (D A Bm G)",     { { 2, false }, { 9, false }, { 11, true }, { 7, false } }, keymath::makeKey (2, false), false },
+    };
+
+    for (double rate : { 44100.0, 96000.0 })
+        for (double detune : { 0.0, 40.0, -45.0 })
+            for (const auto& c : cases)
+            {
+                const auto audio = makeSong (rate, c.chords, detune);
+                KeyDetector d;
+                d.prepare (rate);
+                for (size_t i = 0; i < audio.size(); i += 512)
+                {
+                    const float* p = audio.data() + i;
+                    d.push (&p, 1, (int) std::min<size_t> (512, audio.size() - i));
+                    d.analyse();
+                }
+                const auto r = d.getResult();
+                const bool ok = c.clear ? r.key == c.key
+                                        : (r.key == c.key || r.alternative == c.key);
+                char label[160];
+                std::snprintf (label, sizeof (label), "Key %s at %.0f Hz, tuning %+.0f ct -> %s%s%s", c.name, rate, detune,
+                               keymath::keyName (r.key).c_str(), r.alternative >= 0 ? " / " : "",
+                               r.alternative >= 0 ? keymath::keyName (r.alternative).c_str() : "");
+                check (ok, label, r.key, c.key);
+            }
+
+    // Silence never produces a key.
+    KeyDetector d;
+    d.prepare (48000.0);
+    std::vector<float> silence (48000 * 6, 0.0f);
+    const float* p = silence.data();
+    d.push (&p, 1, (int) silence.size());
+    d.analyse();
+    check (d.getResult().key == -1, "Key detection ignores silence", d.getResult().key, -1);
 }
 
 int main()
@@ -134,6 +216,25 @@ int main()
                     s.getLatencySamples());
         s.reset();
     }
+
+    // Low-latency settings: shorter blocks, so test notes that suit them (440 Hz, within an octave).
+    for (int level = 1; level <= 2; ++level)
+    {
+        for (auto q : { SpectralShifter::Quality::High, SpectralShifter::Quality::Fast })
+        {
+            SpectralShifter s;
+            s.prepare (sr, 2, q, level);
+            s.setFormants (false, 0.0f);
+            char name[64];
+            std::snprintf (name, sizeof (name), "%s (latency %s, %.0f ms)", q == SpectralShifter::Quality::High ? "Spectral HQ" : "Spectral Fast",
+                           level == 1 ? "Low" : "Lowest", 1000.0 * s.getLatencySamples() / sr);
+            testEngine (name, [&] (float* const* io, int n, const float* st) { s.process (io, 2, n, st); },
+                        s.getLatencySamples(), { -12.0, -7.0, -2.0, 0.0, 3.0, 7.0, 12.0 });
+        }
+
+    }
+
+    testKeyDetection();
 
     {
         // Formant preservation shouldn't change the fundamental.

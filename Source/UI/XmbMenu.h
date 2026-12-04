@@ -74,6 +74,21 @@ private:
     void setNormalised (juce::RangedAudioParameter*, double value);
     void buildUpdateCategory();
     void showUpdateOptions();
+    void buildKeyCategory();
+    Item semitoneItem();
+    Item latencyItem();
+
+    // ---- keyboard under the Key category (click a key to move the song to it)
+    struct PianoKey
+    {
+        int offset = 0;                       // semitones from the original key's tonic
+        bool black = false;
+        juce::Rectangle<float> area;
+    };
+    std::vector<PianoKey> keyboardLayout() const;
+    int keyboardOffsetAt (juce::Point<float> logicalPos) const;   // INT_MIN if none
+    bool keyboardShown() const;
+    void paintKeyboard (juce::Graphics&);
 
     Category& currentCategory() { return categories[(size_t) selectedCategory]; }
     Item* currentItem();

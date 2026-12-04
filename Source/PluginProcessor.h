@@ -4,6 +4,8 @@
 #include <juce_dsp/juce_dsp.h>
 #include "DSP/GranularShifter.h"
 #include "DSP/SpectralShifter.h"
+#include "DSP/KeyDetector.h"
+#include "KeyMath.h"
 #include "Update/UpdateManager.h"
 
 namespace ParamIDs
@@ -13,19 +15,21 @@ namespace ParamIDs
     inline constexpr auto snap         = "snap";
     inline constexpr auto glide        = "glide";
     inline constexpr auto mode         = "mode";
+    inline constexpr auto latency      = "latency";
     inline constexpr auto formant      = "formant";
     inline constexpr auto formantShift = "formantShift";
     inline constexpr auto mix          = "mix";
     inline constexpr auto output       = "output";
 }
 
-class PitchShifterAudioProcessor : public juce::AudioProcessor
+class PitchShifterAudioProcessor : public juce::AudioProcessor,
+                                   private juce::Timer
 {
 public:
     enum class Mode { SpectralHQ = 0, SpectralFast, Granular };
 
     PitchShifterAudioProcessor();
-    ~PitchShifterAudioProcessor() override = default;
+    ~PitchShifterAudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -80,25 +84,36 @@ public:
     std::atomic<float> outputPeak { 0.0f };
     std::atomic<juce::uint32> blocksProcessed { 0 };
 
+    // Key detection (listens to the input) and the key the user says the audio is in
+    KeyDetector keyDetector;
+    std::atomic<int> originalKey { -1 };    // keymath key, -1 = use the detected key
+    int getOriginalKey() const;             // the manual key, else the detected one (-1 = unknown)
+
     // Built-in updater, shared by every instance in this process
     juce::SharedResourcePointer<UpdateManager> updater;
 
 private:
-    void configureMode (Mode newMode);
+    void configureMode (Mode newMode, int latencyLevel);
+    void timerCallback() override { keyDetector.analyse(); }
 
     std::atomic<float>* semitonesParam = nullptr;
     std::atomic<float>* centsParam     = nullptr;
     std::atomic<float>* snapParam      = nullptr;
     std::atomic<float>* glideParam     = nullptr;
     std::atomic<float>* modeParam      = nullptr;
+    std::atomic<float>* latencyParam   = nullptr;
     std::atomic<float>* formantParam   = nullptr;
     std::atomic<float>* formantShParam = nullptr;
     std::atomic<float>* mixParam       = nullptr;
     std::atomic<float>* outputParam    = nullptr;
 
-    SpectralShifter spectralHQ, spectralFast;
+    // One engine per mode and latency setting, all prepared up front so switching never allocates.
+    static constexpr int numLatencyLevels = 3;
+    // (Granular is always ~25 ms: shorter splices sound rough.)
+    std::array<SpectralShifter, numLatencyLevels> spectralHQ, spectralFast;
     GranularShifter granular;
     Mode activeMode = Mode::SpectralHQ;
+    int activeLatencyLevel = 0;
 
     // Pitch glide: rate-limited ramp in the semitone domain
     double glideCurrent = 0.0, glideTarget = 0.0, glideStep = 0.0;

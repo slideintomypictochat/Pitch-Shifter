@@ -19,11 +19,12 @@ The bright line in the background waves is a live trace of the last 5 seconds of
 
 | Category | Options |
 |---|---|
-| **Pitch** | **Semitones** (±24, continuous, so automation curves give smooth glides) · **Cents** (±100) · **Interval** (e.g. *- Octave*, *+ Perfect 5th*) · **Snap to Semitones** (automation moves in stair steps) |
+| **Pitch** | **Semitones** (±24; scrolling, dragging and +/− move a whole semitone (100 cents) at a time, Shift+/− moves 0.1. The parameter is continuous, so automation curves give smooth glides) · **Cents** (±100) · **Interval** (e.g. *- Octave*, *+ Perfect 5th*) · **Snap to Semitones** (automation moves in stair steps) |
 | **Tuning** | **Source** Hz (the pitch of your sound) · **Destination** Hz (type the frequency you want and the shift is worked out, e.g. 440 → 220 = −12 st) · **Ratio** (0.5× = octave down) |
 | **Glide** | **Glide Time** (0–4 s portamento: any pitch change slides to its new value) · **Pitch Now** |
 | **Voice** | **Preserve Formants** (natural vocals, no chipmunk effect) · **Formant Shift** (Spectral modes only) |
-| **Engine** | **Mode**: *Spectral HQ* is the best quality (120 ms latency). *Spectral Fast* uses less CPU. *Granular* has the lowest latency (25 ms) and handles very fast glides smoothly. Also shows **Latency**. |
+| **Engine** | **Mode**: *Spectral HQ* is the best quality. *Spectral Fast* uses less CPU. *Granular* has low latency (25 ms) and handles very fast glides smoothly. **Latency** (Spectral modes): *Normal* 120 ms, *Low* 60 ms, *Lowest* 30 ms; see [Latency](#latency) |
+| **Key** | **Detected Key** · **Original Key** (*Auto* or one of the 24 keys) · **New Key**, plus a clickable keyboard; see [Changing the key of a beat](#changing-the-key-of-a-beat) |
 | **Output** | **Mix** (the dry signal is delay-compensated, so there's no phasing) · **Output Level** |
 | **Update** | **Software Update** (check, install, release notes) · **Update Channel** (*Recommended* or *Test*) · **Check Automatically** · **Check Now** · **Installed Version** |
 | **Theme** | Background colour: *Monthly* (changes every month) or one of 12 fixed colours |
@@ -41,6 +42,35 @@ Latency is reported to the host, and the pitch automation is delayed internally 
 4. For stepped automation (e.g. jumping between notes), raise **Glide** so each jump slides instead of snapping.
 
 Tip: for very fast or extreme glides (riser FX, tape-stop dives), try **Granular** mode.
+
+## Changing the key of a beat
+
+![Key category](docs/key.png)
+
+1. Put Pitch Shifter on the beat and open the **Key** category.
+2. Play the beat. After a few seconds **Detected Key** shows its key. It works on the whole mix and allows for tracks that aren't tuned to A440.
+3. Click a note on the keyboard. The beat moves to that key by the nearest route within an octave either way, and the keyboard lights up the new key's scale. The ▼ marks the original key.
+
+Some notes:
+- If you already know the key, choose it in **Original Key** instead of using *Auto*.
+- A minor key and its relative major (A minor / C major) use the same notes. A loop like Am–F–C–G can't be told apart from C–G–Am–F by its notes, so when it's unclear the detector shows the other key too (*"Or C major (same notes)"*). Pick either: the pitch shift is the same.
+- **New Key** shows the key you've moved to. Scroll it, or pick from its list, to step one semitone at a time. **Detected Key → Listen Again** starts over, e.g. for a new beat.
+- The detector listens to the plugin's input (before the shift), so moving the pitch doesn't confuse it. What it has heard is saved with your project.
+
+## Latency
+
+A pitch shifter needs to hear a short stretch of sound before it can play it back shifted, so every real-time pitch plugin adds some delay. Pitch Shifter reports its delay to the DAW, and the DAW (FL Studio included) delays the other tracks to match. **On playback and export everything stays in time.**
+
+You notice the delay when playing or recording live while the plugin is on, because the DAW has to hold everything back by that amount. To reduce it, lower **Engine → Latency**:
+
+| Latency | Delay | Good for |
+|---|---|---|
+| Normal | 120 ms (100 ms in Spectral Fast) | everything, including 808s and sub bass |
+| Low | 60 ms (50 ms) | anything above ~100 Hz |
+| Lowest | 30 ms (25 ms) | vocals, leads, melodies (above ~200 Hz) |
+| *Granular mode* | 25 ms | fast glides; can sound grainy on sustained notes |
+
+This trade-off can't be avoided: to tell a low note's pitch, the shifter has to hear a few of its cycles, and a 55 Hz bass needs about 100 ms. A common workflow is *Lowest* while you record, then *Normal* for the mixdown.
 
 ## Installing
 

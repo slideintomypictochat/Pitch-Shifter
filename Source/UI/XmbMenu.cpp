@@ -1,6 +1,8 @@
 #include "XmbMenu.h"
 #include "XmbTheme.h"
 #include "../PitchMath.h"
+#include "../KeyMath.h"
+#include <climits>
 
 using namespace juce;
 
@@ -16,6 +18,7 @@ namespace Layout
     constexpr float panelWidth   = 250.0f;  // options side panel
     constexpr float panelRowY    = 172.0f;  // highlighted option sits level with the focused item
     constexpr float panelRowGap  = 30.0f;
+    const juce::Rectangle<float> keyboard { 24.0f, 276.0f, 592.0f, 58.0f };
 }
 
 static String signedText (double v, int decimals, const String& suffix)
@@ -136,8 +139,7 @@ void XmbMenu::buildMenu()
     // ---- Pitch
     {
         Category c { "Pitch", Icon::Note, {} };
-        c.items.push_back (floatItem (ParamIDs::semitones, "Semitones",
-                                      "Automate this in your DAW to draw pitch glides", Icon::Sharp, 1.0 / 48.0, 16.0));
+        c.items.push_back (semitoneItem());
         c.items.push_back (floatItem (ParamIDs::cents, "Cents", "Fine tuning, 100 cents = 1 semitone", Icon::Cents, 1.0 / 200.0, 3.0));
 
         Item interval;
@@ -259,11 +261,7 @@ void XmbMenu::buildMenu()
         Category c { "Engine", Icon::Gear, {} };
         c.items.push_back (choiceItem (ParamIDs::mode, "Mode",
                                        "HQ: best sound.  Fast: less CPU.  Granular: low latency, fast glides", Icon::Gear));
-        c.items.push_back (infoItem ("Latency", "Compensated automatically by your DAW", Icon::Clock, [this]
-        {
-            const double rate = processor.getSampleRate();
-            return rate > 0.0 ? String (1000.0 * processor.currentLatency.load() / rate, 1) + " ms" : String ("-");
-        }));
+        c.items.push_back (latencyItem());
         categories.push_back (std::move (c));
     }
 
@@ -275,6 +273,7 @@ void XmbMenu::buildMenu()
         categories.push_back (std::move (c));
     }
 
+    buildKeyCategory();
     buildUpdateCategory();
 
     // ---- Theme
@@ -297,6 +296,310 @@ void XmbMenu::buildMenu()
         c.scroll = (float) c.selected;
         categories.push_back (std::move (c));
     }
+}
+
+//==============================================================================
+/** Semitones moves in whole semitones (100 cents) from the mouse, wheel and keys, landing on
+    whole numbers; Shift moves 0.1 st. The parameter itself stays continuous for automation. */
+XmbMenu::Item XmbMenu::semitoneItem()
+{
+    auto* p = processor.apvts.getParameter (ParamIDs::semitones);
+    auto* ranged = dynamic_cast<RangedAudioParameter*> (p);
+    Item it;
+    it.label = "Semitones";
+    it.hint = "Scroll or drag to move a semitone (100 cents) at a time. Automate it for glides";
+    it.icon = Icon::Sharp;
+    it.discrete = true;
+    it.pixelsPerStep = 18.0;
+    it.value = [p] { return p->getCurrentValueAsText(); };
+    it.nudge = [this, ranged] (double steps)
+    {
+        const double now = ranged->convertFrom0to1 (ranged->getValue());
+        double next;
+        if (std::abs (steps) < 1.0)
+            next = now + steps;                                   // fine: Shift + key
+        else if (steps > 0)
+            next = std::floor (now + 1.0e-3) + std::round (steps); // whole steps, snapping to whole numbers
+        else
+            next = std::ceil (now - 1.0e-3) + std::round (steps);
+        setNormalised (ranged, ranged->convertTo0to1 ((float) jlimit (-24.0, 24.0, next)));
+    };
+    it.setFromText = [this, ranged] (const String& t) { setNormalised (ranged, ranged->getValueForText (t)); return true; };
+    it.reset = [this, ranged] { setNormalised (ranged, ranged->getDefaultValue()); };
+    it.activate = [this] { startTextEntry(); };
+    return it;
+}
+
+XmbMenu::Item XmbMenu::latencyItem()
+{
+    auto item = choiceItem (ParamIDs::latency, "Latency",
+                            "Lower = less delay when playing live, but low notes get blurrier", Icon::Clock);
+    auto* p = dynamic_cast<AudioParameterChoice*> (processor.apvts.getParameter (ParamIDs::latency));
+    auto& apvts = processor.apvts;
+    auto granular = [&apvts] { return apvts.getRawParameterValue (ParamIDs::mode)->load() > 1.5f; };
+
+    item.value = [this, p, granular]
+    {
+        const double rate = processor.getSampleRate();
+        const int samples = processor.currentLatency.load();
+        const String ms = rate > 0.0 && samples > 0 ? String (roundToInt (1000.0 * samples / rate)) + " ms" : String();
+        return granular() ? ms + "  (fixed)" : p->getCurrentChoiceName() + (ms.isNotEmpty() ? "  " + ms : String());
+    };
+    item.dynamicHint = [granular]
+    {
+        return granular() ? String ("Granular always has low latency")
+                          : String ("Normal: best bass.  Low: fine above ~100 Hz.  Lowest: vocals and leads");
+    };
+    item.enabled = [granular] { return ! granular(); };
+    return item;
+}
+
+//==============================================================================
+void XmbMenu::buildKeyCategory()
+{
+    Category c { "Key", Icon::Keys, {} };
+    auto& detector = processor.keyDetector;
+
+    Item detected;
+    detected.label = "Detected Key";
+    detected.icon = Icon::Search;
+    detected.value = [&detector]
+    {
+        const auto r = detector.getResult();
+        if (r.key >= 0) return String (keymath::keyName (r.key));
+        return r.seconds > 0.2f ? "Listening... " + String (roundToInt (r.seconds)) + " s" : String ("Play some audio");
+    };
+    detected.dynamicHint = [&detector]
+    {
+        const auto r = detector.getResult();
+        if (r.key < 0) return String ("Listens to the audio coming in. Takes a few seconds");
+        if (r.alternative >= 0)
+            return "Or " + String (keymath::keyName (r.alternative)) + " (same notes). Click for options";
+        return String ("Click to lock it in, or to listen again");
+    };
+    detected.activate = [this, &detector]
+    {
+        const auto r = detector.getResult();
+        StringArray names;
+        std::vector<std::function<void()>> actions;
+        for (int key : { r.key, r.alternative })
+            if (key >= 0)
+            {
+                names.add ("Use " + String (keymath::keyName (key)));
+                actions.push_back ([this, key] { processor.originalKey = key; });
+            }
+        names.add ("Listen Again");
+        actions.push_back ([this, &detector] { detector.restart(); processor.originalKey = -1; });
+        names.add ("Cancel");
+        actions.push_back ([] {});
+        openPanel ("Detected Key", names, -1, [actions] (int i)
+        {
+            if (isPositiveAndBelow (i, (int) actions.size())) actions[(size_t) i]();
+        });
+    };
+    detected.reset = [&detector] { detector.restart(); };
+    c.items.push_back (detected);
+
+    Item original;
+    original.label = "Original Key";
+    original.icon = Icon::Note;
+    original.discrete = true;
+    original.pixelsPerStep = 30.0;
+    original.value = [this]
+    {
+        const int manual = processor.originalKey.load();
+        if (manual >= 0) return String (keymath::keyName (manual));
+        const int found = processor.keyDetector.getResult().key;
+        return found >= 0 ? "Auto: " + String (keymath::keyName (found)) : String ("Auto");
+    };
+    original.hint = "The key the audio is in. Auto uses the detected key";
+    original.activate = [this]
+    {
+        StringArray names { "Auto (detect)" };
+        std::vector<int> keys { -1 };
+        for (int pc = 0; pc < 12; ++pc)
+            for (bool minor : { false, true })
+            {
+                keys.push_back (keymath::makeKey (pc, minor));
+                names.add (keymath::keyName (keys.back()));
+            }
+        const auto pos = std::find (keys.begin(), keys.end(), processor.originalKey.load());
+        showChoices (names, (int) (pos - keys.begin()), [this, keys] (int i) { processor.originalKey = keys[(size_t) i]; });
+    };
+    original.nudge = [this] (double steps)
+    {
+        const int key = processor.getOriginalKey();
+        processor.originalKey = key >= 0 ? keymath::transpose (key, steps > 0 ? 1 : -1) : 0;
+    };
+    original.reset = [this] { processor.originalKey = -1; };
+    c.items.push_back (original);
+
+    Item target;
+    target.label = "New Key";
+    target.icon = Icon::Target;
+    target.discrete = true;
+    target.pixelsPerStep = 18.0;
+    target.value = [this]
+    {
+        const double total = processor.getTargetPitch();
+        const int whole = roundToInt (total);
+        const String shift = signedText (total, std::abs (total - whole) < 0.005 ? 0 : 2, " st");
+        const int key = processor.getOriginalKey();
+        if (key < 0) return shift;
+        return (std::abs (total - whole) < 0.005 ? String() : String (CharPointer_UTF8 ("\xe2\x89\x88 ")))
+             + String (keymath::keyName (keymath::transpose (key, whole))) + "  " + shift;
+    };
+    target.dynamicHint = [this]
+    {
+        return processor.getOriginalKey() >= 0 ? String ("Click a key below to move the song to it")
+                                               : String ("Set the original key (or play audio) to see key names");
+    };
+    target.nudge = [this] (double steps)
+    {
+        const double now = processor.getTargetPitch();
+        const double next = steps > 0 ? std::floor (now + 1.0e-3) + 1.0 : std::ceil (now - 1.0e-3) - 1.0;
+        processor.setTotalPitch (jlimit (-24.0, 24.0, next), true);
+    };
+    target.activate = [this]
+    {
+        const int key = processor.getOriginalKey();
+        StringArray names;
+        for (int st = 12; st >= -12; --st)
+            names.add (signedText (st, 0, " st") + (key >= 0 ? "   " + String (keymath::keyName (keymath::transpose (key, st))) : String()));
+        showChoices (names, 12 - roundToInt (processor.getTargetPitch()),
+                     [this] (int i) { processor.setTotalPitch (12 - i, true); });
+    };
+    target.reset = [this] { processor.setTotalPitch (0.0, true); };
+    c.items.push_back (target);
+
+    categories.push_back (std::move (c));
+}
+
+bool XmbMenu::keyboardShown() const
+{
+    return categories[(size_t) selectedCategory].icon == Icon::Keys;
+}
+
+/** 25 keys: an octave either side of the original key's tonic (or of C when it isn't known). */
+std::vector<XmbMenu::PianoKey> XmbMenu::keyboardLayout() const
+{
+    const int key = processor.getOriginalKey();
+    const int tonicPc = key >= 0 ? keymath::tonic (key) : 0;
+    int lo = -12, hi = 12;
+    if (keymath::isBlackKey (tonicPc + lo)) --lo;   // always start and end on a white key
+    if (keymath::isBlackKey (tonicPc + hi)) ++hi;
+
+    int whites = 0;
+    for (int o = lo; o <= hi; ++o)
+        if (! keymath::isBlackKey (tonicPc + o)) ++whites;
+
+    const auto area = Layout::keyboard;
+    const float w = area.getWidth() / (float) whites;
+    std::vector<PianoKey> keys;
+    int whiteIndex = 0;
+    for (int o = lo; o <= hi; ++o)
+    {
+        PianoKey k;
+        k.offset = o;
+        k.black = keymath::isBlackKey (tonicPc + o);
+        if (k.black)
+            k.area = { area.getX() + (float) whiteIndex * w - w * 0.3f, area.getY(), w * 0.6f, area.getHeight() * 0.6f };
+        else
+            k.area = { area.getX() + (float) whiteIndex++ * w, area.getY(), w, area.getHeight() };
+        keys.push_back (k);
+    }
+    return keys;
+}
+
+int XmbMenu::keyboardOffsetAt (juce::Point<float> pos) const
+{
+    if (! keyboardShown() || ! Layout::keyboard.expanded (2.0f).contains (pos))
+        return INT_MIN;
+    const auto keys = keyboardLayout();
+    for (const auto& k : keys)                    // black keys sit on top
+        if (k.black && k.area.contains (pos)) return k.offset;
+    for (const auto& k : keys)
+        if (! k.black && k.area.expanded (0.5f, 2.0f).contains (pos)) return k.offset;
+    return INT_MIN;
+}
+
+void XmbMenu::paintKeyboard (Graphics& g)
+{
+    const float alpha = itemsAlpha * (1.0f - panel.slide);
+    if (alpha < 0.01f) return;
+
+    const int key = processor.getOriginalKey();
+    const int tonicPc = key >= 0 ? keymath::tonic (key) : 0;
+    const double total = processor.getTargetPitch();
+    const int current = roundToInt (total);
+    const bool exact = std::abs (total - current) < 0.005;
+    const int newKey = key >= 0 ? keymath::transpose (key, current) : -1;
+    const auto keys = keyboardLayout();
+
+    auto label = [&] (const PianoKey& k, Colour colour)
+    {
+        String text;
+        if (newKey >= 0)
+        {
+            if (keymath::inScale (newKey, tonicPc + k.offset))
+                text = keymath::noteName (tonicPc + k.offset, newKey);
+        }
+        else if (k.offset == 0 || k.offset == current)
+        {
+            text = signedText (k.offset, 0, "");
+        }
+        if (text.isEmpty()) return;
+        g.setColour (colour.withMultipliedAlpha (alpha));
+        g.setFont (FontOptions (k.black ? 9.5f : 11.0f, Font::bold));
+        g.drawText (text, k.area.withTrimmedBottom (3.0f).removeFromBottom (14.0f), Justification::centred, false);
+    };
+
+    g.setColour (Colours::black.withAlpha (0.18f * alpha));
+    g.fillRoundedRectangle (Layout::keyboard.expanded (3.0f).translated (0.0f, 2.0f), 4.0f);
+
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        for (const auto& k : keys)
+        {
+            if (k.black != (pass == 1)) continue;
+            const int pc = tonicPc + k.offset;
+            const bool isTarget = exact && k.offset == current;
+            const bool inScale = newKey >= 0 && keymath::inScale (newKey, pc);
+            const auto r = k.black ? k.area : k.area.reduced (0.6f, 0.0f);
+
+            Colour fill;
+            if (k.black)
+                fill = isTarget ? Colours::white.withAlpha (0.95f)
+                     : inScale  ? Colour (0xff9aa0a6).withAlpha (0.95f)
+                                : Colour (0xff1c1f24).withAlpha (0.9f);
+            else
+                fill = isTarget ? Colours::white.withAlpha (0.97f)
+                     : inScale  ? Colours::white.withAlpha (0.62f)
+                                : Colours::white.withAlpha (0.16f);
+
+            if (isTarget)
+                DropShadow (Colours::white.withAlpha (0.6f * alpha), 10, {}).drawForRectangle (g, r.toNearestInt());
+
+            g.setColour (fill.withMultipliedAlpha (alpha));
+            g.fillRoundedRectangle (r, 2.5f);
+            g.setColour (Colours::white.withAlpha ((k.black ? 0.25f : 0.45f) * alpha));
+            g.drawRoundedRectangle (r, 2.5f, 0.8f);
+
+            label (k, (k.black && ! isTarget && ! inScale) || (! k.black && ! inScale && ! isTarget)
+                          ? Colours::white : Colour (0xff20242a));
+
+            // The original key's tonic: a small marker above the key.
+            if (k.offset == 0)
+            {
+                g.setColour (Colours::white.withAlpha (0.9f * alpha));
+                const float cx = r.getCentreX(), top = Layout::keyboard.getY() - 4.0f;
+                Path tri;
+                tri.addTriangle (cx - 4.0f, top - 5.0f, cx + 4.0f, top - 5.0f, cx, top);
+                g.fillPath (tri);
+            }
+        }
+    }
+
 }
 
 //==============================================================================
@@ -894,6 +1197,8 @@ void XmbMenu::paint (Graphics& g)
     g.addTransform (AffineTransform::scale (scale));
     paintBackground (g);
     paintItems (g);
+    if (keyboardShown())
+        paintKeyboard (g);
     paintCategories (g);
     if (panelActive())
         paintPanel (g);
@@ -971,6 +1276,13 @@ void XmbMenu::mouseDown (const MouseEvent& e)
     {
         for (int i = 0; i < (int) categories.size(); ++i)
             if (categoryHitArea (i).contains (pos)) { selectCategory (i); return; }
+    }
+
+    if (const int offset = keyboardOffsetAt (pos); offset != INT_MIN)
+    {
+        if (e.mods.isPopupMenu() || e.mods.isAltDown()) processor.setTotalPitch (0.0, true);
+        else                                             processor.setTotalPitch ((double) offset, true);
+        return;
     }
 
     auto& c = currentCategory();
@@ -1051,6 +1363,11 @@ void XmbMenu::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& whee
 
     if (panel.open)
     {
+        if (! wheel.isSmooth)
+        {
+            if (std::abs (dy) > 0.0) movePanelHighlight (dy > 0 ? -1 : 1);
+            return;
+        }
         panelWheelAccumulator += dy * 9.0;
         while (panelWheelAccumulator >= 1.0)  { movePanelHighlight (-1); panelWheelAccumulator -= 1.0; }
         while (panelWheelAccumulator <= -1.0) { movePanelHighlight (1);  panelWheelAccumulator += 1.0; }
@@ -1060,7 +1377,12 @@ void XmbMenu::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& whee
     // Horizontal scrolling, or scrolling over the category bar, moves between categories.
     const bool overBar = pos.y < Layout::categoryY + 44.0f && pos.y > Layout::categoryY - 32.0f;
     const double catDelta = overBar ? -dy : -dx;
-    if (std::abs (catDelta) > 0.0)
+    if (std::abs (catDelta) > 0.0 && ! wheel.isSmooth)
+    {
+        selectCategory (selectedCategory + (catDelta > 0 ? 1 : -1));
+        if (overBar) return;
+    }
+    else if (std::abs (catDelta) > 0.0)
     {
         wheelCategoryAccumulator += catDelta * 8.0;
         while (wheelCategoryAccumulator >= 1.0)  { selectCategory (selectedCategory + 1); wheelCategoryAccumulator -= 1.0; }
@@ -1072,7 +1394,12 @@ void XmbMenu::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& whee
     if (it == nullptr || ! it->nudge || ! isEnabled (*it) || std::abs (dy) <= 0.0) return;
 
     const double steps = dy * 9.0 * (e.mods.isShiftDown() ? 0.1 : 1.0);
-    if (it->discrete)
+    if (it->discrete && ! wheel.isSmooth)
+    {
+        // A mouse wheel: one notch is one step, whatever size the system reports for a notch.
+        it->nudge (dy > 0 ? 1.0 : -1.0);
+    }
+    else if (it->discrete)
     {
         wheelAccumulator += steps;
         while (wheelAccumulator >= 1.0)  { it->nudge (1.0);  wheelAccumulator -= 1.0; }
