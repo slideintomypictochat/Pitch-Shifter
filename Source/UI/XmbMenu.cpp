@@ -539,7 +539,7 @@ float XmbMenu::panelRowY (int index) const
     return Layout::panelRowY + ((float) index - panel.scroll) * Layout::panelRowGap;
 }
 
-int XmbMenu::panelRowAt (Point<float> pos) const
+int XmbMenu::panelRowAt (juce::Point<float> pos) const
 {
     if (pos.x < logicalWidth - Layout::panelWidth)
         return -1;

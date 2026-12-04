@@ -11,7 +11,7 @@ namespace
         return out;
     }
 
-    void addArrowHead (Path& p, Point<float> tip, float angle, float size)
+    void addArrowHead (Path& p, juce::Point<float> tip, float angle, float size)
     {
         Path head;
         head.addTriangle (0.0f, -size, -size * 0.8f, size * 0.5f, size * 0.8f, size * 0.5f);
@@ -90,7 +90,7 @@ Path XmbIcons::getPath (Icon icon)
             {
                 const float a = MathConstants<float>::twoPi * ((float) i - 0.5f) / (float) (teeth * 4);
                 const float r = (i % 4 < 2) ? 0.47f : 0.36f;
-                const Point<float> pt (0.5f + r * std::sin (a), 0.5f - r * std::cos (a));
+                const juce::Point<float> pt (0.5f + r * std::sin (a), 0.5f - r * std::cos (a));
                 if (i == 0) g.startNewSubPath (pt); else g.lineTo (pt);
             }
             g.closeSubPath();
