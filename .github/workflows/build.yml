@@ -8,9 +8,9 @@ name: Build
 #   - Recommended build: Actions -> Build -> Run workflow -> release: recommended
 #                        (or push a tag vX.Y.Z that matches the VERSION file).
 #
-# Releases go to this repository, or to the repository in the RELEASES_REPO variable
-# (e.g. a public "Pitch-Shifter-Releases" repo when this one is private). Publishing to
-# another repository needs a RELEASES_TOKEN secret with write access to it.
+# Releases go to the public <owner>/Pitch-Shifter-Releases repository (only the built zips;
+# the source stays private), or to the repository named in the RELEASES_REPO variable.
+# Publishing there needs a RELEASES_TOKEN secret with Contents: read and write on it.
 
 on:
   push:
@@ -73,7 +73,7 @@ jobs:
             *)           VERSION="$BASE-dev" ;;
           esac
 
-          REPO=${RELEASES_REPO:-$GITHUB_REPOSITORY}
+          REPO=${RELEASES_REPO:-$GITHUB_REPOSITORY_OWNER/Pitch-Shifter-Releases}
 
           MATRIX='[{"name":"Windows","os":"windows-latest","pluginval":"https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip"},{"name":"Linux","os":"ubuntu-24.04","pluginval":"https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip"}'
           if [[ "${MACOS_INPUT:-true}" != "false" ]]; then
@@ -181,12 +181,17 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN || github.token }}
+          HAS_TOKEN: ${{ secrets.RELEASES_TOKEN != '' }}
           REPO: ${{ needs.prepare.outputs.repo }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
           CHANNEL: ${{ needs.prepare.outputs.channel }}
         run: |
           set -euo pipefail
+          if [ "$REPO" != "$GITHUB_REPOSITORY" ] && [ "$HAS_TOKEN" != "true" ]; then
+            echo "::error::Add a RELEASES_TOKEN secret (a token with Contents: read and write on $REPO). See the README, 'Updates'."
+            exit 1
+          fi
           cd artifacts
           ls -l
           [ -n "$(ls PitchShifter-*.zip 2>/dev/null)" ] || { echo "::error::No builds to publish"; exit 1; }

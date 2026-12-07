@@ -12,7 +12,7 @@ project(PitchShifter VERSION ${PS_BASE_VERSION} LANGUAGES C CXX)
 set(PITCHSHIFTER_CHANNEL "dev" CACHE STRING "Build channel: dev, test or recommended")
 set_property(CACHE PITCHSHIFTER_CHANNEL PROPERTY STRINGS dev test recommended)
 set(PITCHSHIFTER_BUILD_NUMBER "0" CACHE STRING "Build number used for test builds")
-set(PITCHSHIFTER_UPDATE_REPO "slideintomypictochat/Pitch-Shifter" CACHE STRING
+set(PITCHSHIFTER_UPDATE_REPO "slideintomypictochat/Pitch-Shifter-Releases" CACHE STRING
     "GitHub owner/repo whose releases the built-in updater checks")
 
 if(PITCHSHIFTER_CHANNEL STREQUAL "recommended")
