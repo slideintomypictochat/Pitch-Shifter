@@ -115,15 +115,11 @@ Releases are made by the **Build** workflow:
 
 If macOS runners aren't available, untick **macOS** when running the workflow so the release isn't held up.
 
-**Where releases live.** GitHub only shows a private repository's releases to people who are signed in, so the plugin can't see releases in this repo. The workflow therefore publishes to a separate **public** repo, `Pitch-Shifter-Releases`. That repo holds only the built zips; the source code stays private. One-time setup:
+**Where releases live.** The plugin checks this repository's releases, which works because the repo is public. GitHub only shows a private repository's releases to people who are signed in. If you ever make this repo private again, publish to a separate public repo instead:
+1. Set an Actions variable `RELEASES_REPO` (e.g. `owner/Pitch-Shifter-Releases`).
+2. Add a `RELEASES_TOKEN` secret: a fine-grained token with *Contents: Read and write* on that repo.
 
-1. Create a public repo named `Pitch-Shifter-Releases`. Tick *Add a README file*: GitHub needs at least one commit before it can make releases, and the generated README is all it needs.
-2. Create a fine-grained token (*Settings → Developer settings → Personal access tokens → Fine-grained tokens*):
-   - *Repository access:* only `Pitch-Shifter-Releases`.
-   - *Permissions:* *Contents: Read and write*.
-3. In this repo, go to *Settings → Secrets and variables → Actions* and add it as a secret named `RELEASES_TOKEN`.
-
-To publish somewhere else, set a variable `RELEASES_REPO` (e.g. `owner/other-repo`). Local builds take `-DPITCHSHIFTER_UPDATE_REPO=owner/repo`.
+Local builds take `-DPITCHSHIFTER_UPDATE_REPO=owner/repo`.
 
 ## Building from source
 
